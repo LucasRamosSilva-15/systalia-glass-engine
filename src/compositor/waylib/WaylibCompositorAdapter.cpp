@@ -483,7 +483,7 @@ QString WaylibCompositorAdapter::resolveCursorShapeKey() const {
         if (qtShape != Qt::ArrowCursor && qtShape != Qt::CustomCursor) {
             return cursorShapeKeyForQtShape(qtShape);
         }
-        if (m_seat && m_seat->pointerFocusSurface() != nullptr) {
+        if (m_seat && m_seat->handle() && m_seat->pointerFocusSurface() != nullptr) {
             const WGlobal::CursorShape reqShape = m_cursor->requestedCursorShape();
             if (reqShape != WGlobal::CursorShape::Default && reqShape != WGlobal::CursorShape::Invalid) {
                 return cursorShapeKeyForWaylibShape(reqShape);

@@ -119,25 +119,32 @@ add_test(NAME tst_tty3_homolog_scripts
 )
 set_tests_properties(tst_tty3_homolog_scripts PROPERTIES LABELS "unit")
 
-# Suíte Waylib/wlroots oficial (E2E multi-cliente, protocolos Wayland e decorações XDG)
+# Suíte Waylib/wlroots oficial modularizada (unit, integration e e2e Wayland/XWayland)
 qt_add_executable(tst_waylib_test_client compositor/tst_WaylibTestClient.cpp)
 target_link_libraries(tst_waylib_test_client PRIVATE Qt6::Gui)
 
-qt_add_executable(tst_waylib_backend compositor/tst_WaylibBackend.cpp)
-target_link_libraries(tst_waylib_backend PRIVATE
-    sge_compositor_waylib
-    sge_shell_valo
-    Qt6::Test
-)
-target_compile_definitions(tst_waylib_backend PRIVATE
-    SGE_WAYLIB_QML_IMPORT_PATH="${SGE_WAYLIB_QML_IMPORT_PATH}"
-)
-add_dependencies(tst_waylib_backend tst_waylib_test_client systalia)
-add_test(NAME tst_waylib_backend COMMAND tst_waylib_backend)
-set_tests_properties(tst_waylib_backend PROPERTIES
-    LABELS "integration;e2e"
-    TIMEOUT 60
-)
+function(sge_add_waylib_test target source labels timeout_sec)
+    qt_add_executable(${target} ${source} compositor/WaylibTestHarness.hpp)
+    target_link_libraries(${target} PRIVATE
+        sge_compositor_waylib
+        sge_shell_valo
+        Qt6::Test
+    )
+    target_compile_definitions(${target} PRIVATE
+        SGE_WAYLIB_QML_IMPORT_PATH="${SGE_WAYLIB_QML_IMPORT_PATH}"
+    )
+    add_dependencies(${target} tst_waylib_test_client systalia)
+    add_test(NAME ${target} COMMAND ${target})
+    set_tests_properties(${target} PROPERTIES
+        LABELS "${labels}"
+        TIMEOUT ${timeout_sec}
+    )
+endfunction()
+
+sge_add_waylib_test(tst_waylib_compositor_unit compositor/tst_WaylibCompositorUnit.cpp "unit" 30)
+sge_add_waylib_test(tst_waylib_shell_integration compositor/tst_WaylibShellIntegration.cpp "integration" 45)
+sge_add_waylib_test(tst_waylib_wayland_e2e compositor/tst_WaylibWaylandE2E.cpp "e2e" 60)
+sge_add_waylib_test(tst_waylib_xwayland_e2e compositor/tst_WaylibXWaylandE2E.cpp "e2e" 60)
 
 add_custom_target(unit_tests DEPENDS
     tst_systalia_engine
@@ -169,6 +176,7 @@ add_custom_target(unit_tests DEPENDS
     tst_phase4_audit
     tst_input_hardware_backend
     tst_logind_integration
+    tst_waylib_compositor_unit
 )
 
 add_custom_target(integration_tests DEPENDS
@@ -177,5 +185,7 @@ add_custom_target(integration_tests DEPENDS
     tst_app_registry
     tst_app_model_filtering
     tst_notification_server
-    tst_waylib_backend
+    tst_waylib_shell_integration
+    tst_waylib_wayland_e2e
+    tst_waylib_xwayland_e2e
 )
