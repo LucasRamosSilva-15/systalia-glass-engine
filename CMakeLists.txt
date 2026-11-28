@@ -21,6 +21,7 @@ set(SGE_ENABLE_WAYLIB_BACKEND ON CACHE BOOL "Backend Waylib/wlroots (único ofic
 include(cmake/Dependencies.cmake)
 
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Werror>")
+add_link_options(-Wl,--disable-new-dtags)
 
 include(cmake/SgeTokens.cmake)
 include(cmake/SgeShaders.cmake)

@@ -16,6 +16,7 @@ Item {
     required property bool isActive
     required property bool isMinimized
     required property bool isMaximized
+    required property bool isXWaylandClient
     required property int windowZOrder
     required property int windowIndex
     required property real workAreaWidth
@@ -78,8 +79,10 @@ Item {
     visible: !isMinimized && (workspaceIndex === activeWorkspace || workspaceTransitioning)
     clip: false
 
+    readonly property var toplevelItem: toplevelLoader.item
+
     function clientOriginIn(target) {
-        return toplevelItem.mapToItem(target, 0, 0)
+        return frame.toplevelItem ? frame.toplevelItem.mapToItem(target, 0, 0) : Qt.point(0, 0)
     }
 
     function refreshSurfaceOpaqueness() {
@@ -158,10 +161,10 @@ Item {
             return
         }
         const prevSize = windowController.requestedClientSize
-        const minSz = Qt.size(toplevelItem.minimumSize ? toplevelItem.minimumSize.width : 0,
-                              toplevelItem.minimumSize ? toplevelItem.minimumSize.height : 0)
-        const maxSz = Qt.size(toplevelItem.maximumSize ? toplevelItem.maximumSize.width : 0,
-                              toplevelItem.maximumSize ? toplevelItem.maximumSize.height : 0)
+        const minSz = Qt.size((toplevelItem && toplevelItem.minimumSize) ? toplevelItem.minimumSize.width : 0,
+                              (toplevelItem && toplevelItem.minimumSize) ? toplevelItem.minimumSize.height : 0)
+        const maxSz = Qt.size((toplevelItem && toplevelItem.maximumSize) ? toplevelItem.maximumSize.width : 0,
+                              (toplevelItem && toplevelItem.maximumSize) ? toplevelItem.maximumSize.height : 0)
         const nextRect = windowController.updateResize(parentPoint, minSz, maxSz,
                                                        frame.frameMargin, frame.titleBarHeight)
         frame.userSized = true
@@ -257,11 +260,11 @@ Item {
             objectName: "opaqueClientBacking"
             x: 0
             y: 0
-            width: toplevelItem.width > 0 ? Math.min(parent.width, toplevelItem.width) : parent.width
-            height: toplevelItem.height > 0 ? Math.min(parent.height, toplevelItem.height) : parent.height
+            width: (toplevelItem && toplevelItem.width > 0) ? Math.min(parent.width, toplevelItem.width) : parent.width
+            height: (toplevelItem && toplevelItem.height > 0) ? Math.min(parent.height, toplevelItem.height) : parent.height
             radius: Math.max(0, frame.cornerRadius - frame.frameMargin - 2)
             color: "#0b111c"
-            visible: frame.surfaceOpaque && toplevelItem.ready
+            visible: frame.surfaceOpaque && toplevelItem !== null && toplevelItem.ready
         }
 
         OutputLayoutItem {
@@ -279,36 +282,64 @@ Item {
             }
         }
 
-        XdgToplevelSurfaceItem {
-            id: toplevelItem
-            objectName: "waylibToplevelSurfaceItem"
+        Loader {
+            id: toplevelLoader
             x: 0
             y: 0
-            surface: frame.waylandSurface
-            shellSurface: frame.windowShellSurface
-            subsurfacesVisible: true
-            enabled: !frame.resizing
+            active: frame.windowShellSurface !== null
+            sourceComponent: !active ? null : (frame.isXWaylandClient ? xwaylandSurfaceComp : xdgSurfaceComp)
+        }
 
-            function syncInitialSize() {
-                if (frame.userSized || frame.isMaximized || implicitWidth <= 0 || implicitHeight <= 0) {
-                    return
-                }
-                const targetW = Math.max(320, Math.min(implicitWidth + 2 * frame.frameMargin, frame.workAreaWidth))
-                const targetH = Math.max(220, Math.min(implicitHeight + frame.titleBarHeight + 2 * frame.frameMargin, frame.workAreaHeight))
-                frame.normalWidth = targetW
-                frame.normalHeight = targetH
-                frame.normalX = Math.max(0, Math.min(frame.normalX, Math.max(0, frame.workAreaWidth - targetW)))
-                frame.normalY = Math.max(0, Math.min(frame.normalY, Math.max(0, frame.workAreaHeight - targetH)))
-                if (implicitWidth + 2 * frame.frameMargin > frame.workAreaWidth
-                        || implicitHeight + frame.titleBarHeight + 2 * frame.frameMargin > frame.workAreaHeight) {
-                    frame.surfaceAdapter.resizeSurface(frame.windowShellSurface,
-                                                       Math.max(240, Math.round(targetW - 2 * frame.frameMargin)),
-                                                       Math.max(160, Math.round(targetH - frame.titleBarHeight - 2 * frame.frameMargin)))
-                }
+        function syncInitialSizeForItem(item) {
+            if (!item || frame.userSized || frame.isMaximized || item.implicitWidth <= 0 || item.implicitHeight <= 0) {
+                return
             }
+            const targetW = Math.max(320, Math.min(item.implicitWidth + 2 * frame.frameMargin, frame.workAreaWidth))
+            const targetH = Math.max(220, Math.min(item.implicitHeight + frame.titleBarHeight + 2 * frame.frameMargin, frame.workAreaHeight))
+            frame.normalWidth = targetW
+            frame.normalHeight = targetH
+            frame.normalX = Math.max(0, Math.min(frame.normalX, Math.max(0, frame.workAreaWidth - targetW)))
+            frame.normalY = Math.max(0, Math.min(frame.normalY, Math.max(0, frame.workAreaHeight - targetH)))
+            if (item.implicitWidth + 2 * frame.frameMargin > frame.workAreaWidth
+                    || item.implicitHeight + frame.titleBarHeight + 2 * frame.frameMargin > frame.workAreaHeight) {
+                frame.surfaceAdapter.resizeSurface(frame.windowShellSurface,
+                                                   Math.max(240, Math.round(targetW - 2 * frame.frameMargin)),
+                                                   Math.max(160, Math.round(targetH - frame.titleBarHeight - 2 * frame.frameMargin)))
+            }
+        }
 
-            onImplicitWidthChanged: syncInitialSize()
-            onImplicitHeightChanged: syncInitialSize()
+        Component {
+            id: xdgSurfaceComp
+            XdgToplevelSurfaceItem {
+                objectName: "waylibToplevelSurfaceItem"
+                x: 0
+                y: 0
+                surface: frame.waylandSurface
+                shellSurface: frame.windowShellSurface
+                subsurfacesVisible: true
+                enabled: !frame.resizing
+
+                onImplicitWidthChanged: clientViewport.syncInitialSizeForItem(this)
+                onImplicitHeightChanged: clientViewport.syncInitialSizeForItem(this)
+                Component.onCompleted: clientViewport.syncInitialSizeForItem(this)
+            }
+        }
+
+        Component {
+            id: xwaylandSurfaceComp
+            XWaylandSurfaceItem {
+                objectName: "waylibXWaylandSurfaceItem"
+                x: 0
+                y: 0
+                surface: frame.waylandSurface
+                shellSurface: frame.windowShellSurface
+                subsurfacesVisible: true
+                enabled: !frame.resizing
+
+                onImplicitWidthChanged: clientViewport.syncInitialSizeForItem(this)
+                onImplicitHeightChanged: clientViewport.syncInitialSizeForItem(this)
+                Component.onCompleted: clientViewport.syncInitialSizeForItem(this)
+            }
         }
 
         // Ativa a janela ao clicar na área cliente propagando o evento ao cliente

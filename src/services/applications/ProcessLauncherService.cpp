@@ -51,6 +51,19 @@ void ProcessLauncherService::setWaylandDisplay(const QString &display) {
     emit waylandDisplayChanged();
 }
 
+QString ProcessLauncherService::xwaylandDisplay() const {
+    return m_xwaylandDisplay;
+}
+
+void ProcessLauncherService::setXwaylandDisplay(const QString &display) {
+    const QString next = display.trimmed();
+    if (m_xwaylandDisplay == next) {
+        return;
+    }
+    m_xwaylandDisplay = next;
+    emit xwaylandDisplayChanged();
+}
+
 bool ProcessLauncherService::isolatedNestedSession() const {
     return m_isolatedNestedSession;
 }
@@ -84,7 +97,8 @@ bool ProcessLauncherService::launch(const QString &command, const QStringList &a
     QProcess process;
     process.setProgram(trimmedCommand);
     process.setArguments(launchArgs);
-    process.setProcessEnvironment(waylandProcessEnvironment(m_waylandDisplay, m_isolatedNestedSession));
+    process.setProcessEnvironment(waylandProcessEnvironment(
+        m_waylandDisplay, m_isolatedNestedSession, m_xwaylandDisplay));
 
     qint64 processId = 0;
     if (!process.startDetached(&processId) || processId <= 0) {
@@ -142,7 +156,8 @@ bool ProcessLauncherService::isAppRunning(const QString &appId) const {
 }
 
 QProcessEnvironment ProcessLauncherService::waylandProcessEnvironment(const QString &waylandDisplay,
-                                                                      bool isolatedNestedSession) {
+                                                                      bool isolatedNestedSession,
+                                                                      const QString &xwaylandDisplay) {
     QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
     environment.remove(QStringLiteral("QSG_RHI_BACKEND"));
     const QString resolvedDisplay = waylandDisplay.trimmed().isEmpty()
@@ -152,7 +167,10 @@ QProcessEnvironment ProcessLauncherService::waylandProcessEnvironment(const QStr
     environment.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("wayland"));
     environment.insert(QStringLiteral("GDK_BACKEND"), QStringLiteral("wayland"));
     environment.insert(QStringLiteral("ELECTRON_OZONE_PLATFORM_HINT"), QStringLiteral("wayland"));
-    if (isolatedNestedSession) {
+    const QString trimmedXDisplay = xwaylandDisplay.trimmed();
+    if (!trimmedXDisplay.isEmpty()) {
+        environment.insert(QStringLiteral("DISPLAY"), trimmedXDisplay);
+    } else if (isolatedNestedSession) {
         environment.remove(QStringLiteral("DISPLAY"));
     }
     return environment;

@@ -9,6 +9,8 @@
 #include <wsurface.h>
 #include <wxdgshell.h>
 #include <wxdgtoplevelsurface.h>
+#include <wxwayland.h>
+#include <wxwaylandsurface.h>
 
 #include <wlr_all.h>
 
@@ -34,7 +36,7 @@ QVariant WaylibSurfaceListModel::data(const QModelIndex &index, int role) const 
         return {};
     }
     const Entry &entry = m_entries.at(index.row());
-    WXdgToplevelSurface *toplevel = entry.shellSurface.data();
+    WToplevelSurface *toplevel = entry.shellSurface.data();
 
     switch (role) {
     case SurfaceRole:
@@ -57,6 +59,8 @@ QVariant WaylibSurfaceListModel::data(const QModelIndex &index, int role) const 
         return entry.zOrder;
     case WorkspaceIndexRole:
         return entry.workspaceIndex;
+    case IsXWaylandRole:
+        return entry.isXWayland;
     default:
         return {};
     }
@@ -74,10 +78,11 @@ QHash<int, QByteArray> WaylibSurfaceListModel::roleNames() const {
         {SurfaceIdRole, "surfaceId"},
         {ZOrderRole, "zOrder"},
         {WorkspaceIndexRole, "workspaceIndex"},
+        {IsXWaylandRole, "isXWayland"},
     };
 }
 
-int WaylibSurfaceListModel::indexOf(WXdgToplevelSurface *surface) const {
+int WaylibSurfaceListModel::indexOf(WToplevelSurface *surface) const {
     if (!surface) {
         return -1;
     }
@@ -225,11 +230,102 @@ void WaylibPopupListModel::clearAll() {
 WaylibSurfaceAdapter::WaylibSurfaceAdapter(QObject *parent)
     : QObject(parent),
       m_model(new WaylibSurfaceListModel(this)),
-      m_popupModel(new WaylibPopupListModel(this)) {
+      m_popupModel(new WaylibPopupListModel(this)),
+      m_xwaylandOverlayModel(new WaylibXWaylandOverlayModel(this)) {
     if (auto *wsMgr = WorkspaceManagerService::instance()) {
         connect(wsMgr, &WorkspaceManagerService::currentWorkspaceChanged,
                 this, &WaylibSurfaceAdapter::maximizedStateChanged);
     }
+}
+
+WaylibXWaylandOverlayModel::WaylibXWaylandOverlayModel(QObject *parent)
+    : QAbstractListModel(parent) {}
+
+int WaylibXWaylandOverlayModel::rowCount(const QModelIndex &parent) const {
+    if (parent.isValid()) {
+        return 0;
+    }
+    return static_cast<int>(m_entries.size());
+}
+
+QVariant WaylibXWaylandOverlayModel::data(const QModelIndex &index, int role) const {
+    if (!index.isValid() || index.row() < 0 || index.row() >= rowCount()) {
+        return {};
+    }
+    WXWaylandSurface *xw = m_entries.at(index.row()).xwaylandSurface.data();
+    const QRect geom = xw ? xw->geometry() : QRect();
+    switch (role) {
+    case SurfaceRole:
+        return QVariant::fromValue(xw ? xw->surface() : nullptr);
+    case XWaylandSurfaceRole:
+        return QVariant::fromValue(xw);
+    case OverlayXRole:
+        return geom.x();
+    case OverlayYRole:
+        return geom.y();
+    case OverlayWidthRole:
+        return geom.width();
+    case OverlayHeightRole:
+        return geom.height();
+    default:
+        return {};
+    }
+}
+
+QHash<int, QByteArray> WaylibXWaylandOverlayModel::roleNames() const {
+    return {
+        {SurfaceRole, "surface"},
+        {XWaylandSurfaceRole, "xwaylandSurface"},
+        {OverlayXRole, "overlayX"},
+        {OverlayYRole, "overlayY"},
+        {OverlayWidthRole, "overlayWidth"},
+        {OverlayHeightRole, "overlayHeight"},
+    };
+}
+
+int WaylibXWaylandOverlayModel::indexOf(WXWaylandSurface *surface) const {
+    if (!surface) {
+        return -1;
+    }
+    for (int i = 0; i < static_cast<int>(m_entries.size()); ++i) {
+        if (m_entries.at(i).xwaylandSurface.data() == surface) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+void WaylibXWaylandOverlayModel::appendEntry(const Entry &entry) {
+    const int row = rowCount();
+    beginInsertRows(QModelIndex(), row, row);
+    m_entries.append(entry);
+    endInsertRows();
+}
+
+void WaylibXWaylandOverlayModel::removeRowAt(int row) {
+    if (row < 0 || row >= rowCount()) {
+        return;
+    }
+    beginRemoveRows(QModelIndex(), row, row);
+    m_entries.removeAt(row);
+    endRemoveRows();
+}
+
+void WaylibXWaylandOverlayModel::notifyRowChanged(int row, const QList<int> &roles) {
+    if (row < 0 || row >= rowCount()) {
+        return;
+    }
+    const QModelIndex idx = index(row, 0);
+    Q_EMIT dataChanged(idx, idx, roles);
+}
+
+void WaylibXWaylandOverlayModel::clearAll() {
+    if (m_entries.isEmpty()) {
+        return;
+    }
+    beginResetModel();
+    m_entries.clear();
+    endResetModel();
 }
 
 void WaylibSurfaceAdapter::attachXdgShell(WXdgShell *xdgShell) {
@@ -251,6 +347,23 @@ void WaylibSurfaceAdapter::attachXdgShell(WXdgShell *xdgShell) {
             this, &WaylibSurfaceAdapter::onPopupAdded);
     connect(m_xdgShell, &WXdgShell::popupSurfaceRemoved,
             this, &WaylibSurfaceAdapter::onPopupRemoved);
+}
+
+void WaylibSurfaceAdapter::attachXWayland(WXWayland *xwayland) {
+    if (m_xwayland == xwayland) {
+        return;
+    }
+    if (m_xwayland) {
+        m_xwayland->disconnect(this);
+    }
+    m_xwayland = xwayland;
+    if (!m_xwayland) {
+        return;
+    }
+    connect(m_xwayland, &WXWayland::surfaceAdded,
+            this, &WaylibSurfaceAdapter::onXWaylandSurfaceAdded);
+    connect(m_xwayland, &WXWayland::surfaceRemoved,
+            this, &WaylibSurfaceAdapter::onXWaylandSurfaceRemoved);
 }
 
 void WaylibSurfaceAdapter::attachServer(WServer *server) {
@@ -285,6 +398,11 @@ void WaylibSurfaceAdapter::attachOutputAdapter(WaylibOutputAdapter *outputAdapte
                     popupEntry.popupSurface->surface()->enterOutput(output);
                 }
             }
+            for (const auto &xwEntry : m_xwaylandOverlayModel->entries()) {
+                if (xwEntry.xwaylandSurface && xwEntry.xwaylandSurface->surface()) {
+                    xwEntry.xwaylandSurface->surface()->enterOutput(output);
+                }
+            }
         });
     }
 }
@@ -294,6 +412,10 @@ void WaylibSurfaceAdapter::reset() {
     if (m_xdgShell) {
         m_xdgShell->disconnect(this);
         m_xdgShell.clear();
+    }
+    if (m_xwayland) {
+        m_xwayland->disconnect(this);
+        m_xwayland.clear();
     }
     const auto entries = m_model->entries();
     for (const auto &entry : entries) {
@@ -307,12 +429,23 @@ void WaylibSurfaceAdapter::reset() {
             popupEntry.popupSurface->disconnect(this);
         }
     }
+    const auto overlays = m_xwaylandOverlayModel->entries();
+    for (const auto &overlayEntry : overlays) {
+        if (overlayEntry.xwaylandSurface) {
+            overlayEntry.xwaylandSurface->disconnect(this);
+        }
+    }
     const bool hadPopups = (m_popupModel->rowCount() > 0);
+    const bool hadOverlays = (m_xwaylandOverlayModel->rowCount() > 0);
     const bool hadEntries = (m_model->rowCount() > 0);
     const bool hadActive = !m_activeSurface.isNull();
     m_activeSurface.clear();
     if (m_seat && m_seat->handle()) {
         m_seat->clearKeyboardFocusSurface();
+    }
+    if (hadOverlays) {
+        m_xwaylandOverlayModel->clearAll();
+        Q_EMIT xwaylandOverlaysChanged();
     }
     if (hadPopups) {
         m_popupModel->clearAll();
@@ -359,9 +492,9 @@ QStringList WaylibSurfaceAdapter::activeAppIds() const {
     return ids;
 }
 
-void WaylibSurfaceAdapter::activateSurface(WXdgToplevelSurface *surface) {
+void WaylibSurfaceAdapter::activateSurface(WToplevelSurface *surface) {
     if (!surface) {
-        WXdgToplevelSurface *previous = m_activeSurface.data();
+        WToplevelSurface *previous = m_activeSurface.data();
         if (previous) {
             const int prevRow = m_model->indexOf(previous);
             if (auto *prevEntry = m_model->entryAt(prevRow)) {
@@ -395,7 +528,7 @@ void WaylibSurfaceAdapter::activateSurface(WXdgToplevelSurface *surface) {
         surface->setMinimize(false);
     }
 
-    WXdgToplevelSurface *previous = m_activeSurface.data();
+    WToplevelSurface *previous = m_activeSurface.data();
     const bool activeChanged = (previous != surface);
     if (previous && previous != surface) {
         const int prevRow = m_model->indexOf(previous);
@@ -424,7 +557,7 @@ void WaylibSurfaceAdapter::activateSurface(WXdgToplevelSurface *surface) {
     }
 }
 
-void WaylibSurfaceAdapter::raiseSurface(WXdgToplevelSurface *surface) {
+void WaylibSurfaceAdapter::raiseSurface(WToplevelSurface *surface) {
     const int row = m_model->indexOf(surface);
     if (row < 0) {
         return;
@@ -435,14 +568,14 @@ void WaylibSurfaceAdapter::raiseSurface(WXdgToplevelSurface *surface) {
     }
 }
 
-void WaylibSurfaceAdapter::requestClose(WXdgToplevelSurface *surface) {
+void WaylibSurfaceAdapter::requestClose(WToplevelSurface *surface) {
     if (!surface || m_model->indexOf(surface) < 0) {
         return;
     }
     surface->close();
 }
 
-void WaylibSurfaceAdapter::toggleMaximize(WXdgToplevelSurface *surface) {
+void WaylibSurfaceAdapter::toggleMaximize(WToplevelSurface *surface) {
     const int row = m_model->indexOf(surface);
     if (row < 0) {
         return;
@@ -454,7 +587,7 @@ void WaylibSurfaceAdapter::toggleMaximize(WXdgToplevelSurface *surface) {
     setSurfaceMaximized(surface, !entry->maximized);
 }
 
-void WaylibSurfaceAdapter::setSurfaceMaximized(WXdgToplevelSurface *surface,
+void WaylibSurfaceAdapter::setSurfaceMaximized(WToplevelSurface *surface,
                                                bool maximized,
                                                int clientWidth,
                                                int clientHeight) {
@@ -477,7 +610,7 @@ void WaylibSurfaceAdapter::setSurfaceMaximized(WXdgToplevelSurface *surface,
     activateSurface(surface);
 }
 
-void WaylibSurfaceAdapter::toggleMinimize(WXdgToplevelSurface *surface) {
+void WaylibSurfaceAdapter::toggleMinimize(WToplevelSurface *surface) {
     const int row = m_model->indexOf(surface);
     if (row < 0) {
         return;
@@ -497,7 +630,7 @@ void WaylibSurfaceAdapter::toggleMinimize(WXdgToplevelSurface *surface) {
             WaylibSurfaceListModel::MinimizedRole,
             WaylibSurfaceListModel::ActivatedRole
         });
-        WXdgToplevelSurface *next = topVisibleSurface(surface);
+        WToplevelSurface *next = topVisibleSurface(surface);
         activateSurface(next);
     } else if (!entry->minimized) {
         m_model->notifyRowChanged(row, {WaylibSurfaceListModel::MinimizedRole});
@@ -507,14 +640,14 @@ void WaylibSurfaceAdapter::toggleMinimize(WXdgToplevelSurface *surface) {
     }
 }
 
-void WaylibSurfaceAdapter::focusOrRestore(WXdgToplevelSurface *surface) {
+void WaylibSurfaceAdapter::focusOrRestore(WToplevelSurface *surface) {
     if (!surface || m_model->indexOf(surface) < 0) {
         return;
     }
     activateSurface(surface);
 }
 
-void WaylibSurfaceAdapter::resizeSurface(WXdgToplevelSurface *surface, int width, int height) {
+void WaylibSurfaceAdapter::resizeSurface(WToplevelSurface *surface, int width, int height) {
     if (!surface || m_model->indexOf(surface) < 0 || width <= 0 || height <= 0) {
         return;
     }
@@ -582,7 +715,7 @@ int WaylibSurfaceListModelRowOrMinusOne(const WaylibSurfaceListModel *model,
     return model ? model->indexOf(surface) : -1;
 }
 
-int WaylibSurfaceAdapter::zOrderForSurface(WXdgToplevelSurface *surface) const {
+int WaylibSurfaceAdapter::zOrderForSurface(WToplevelSurface *surface) const {
     const int row = m_model->indexOf(surface);
     if (const auto *entry = m_model->entryAt(row)) {
         return entry->zOrder;
@@ -590,7 +723,7 @@ int WaylibSurfaceAdapter::zOrderForSurface(WXdgToplevelSurface *surface) const {
     return -1;
 }
 
-int WaylibSurfaceAdapter::surfaceWorkspace(WXdgToplevelSurface *surface) const {
+int WaylibSurfaceAdapter::surfaceWorkspace(WToplevelSurface *surface) const {
     const int row = m_model->indexOf(surface);
     if (const auto *entry = m_model->entryAt(row)) {
         return entry->workspaceIndex;
@@ -598,7 +731,7 @@ int WaylibSurfaceAdapter::surfaceWorkspace(WXdgToplevelSurface *surface) const {
     return 0;
 }
 
-void WaylibSurfaceAdapter::setSurfaceWorkspace(WXdgToplevelSurface *surface, int workspaceIndex) {
+void WaylibSurfaceAdapter::setSurfaceWorkspace(WToplevelSurface *surface, int workspaceIndex) {
     const int row = m_model->indexOf(surface);
     if (row < 0) {
         return;
@@ -811,7 +944,7 @@ void WaylibSurfaceAdapter::updateDesktopSizeForInternalWindows(qreal desktopWidt
     }
 }
 
-bool WaylibSurfaceAdapter::isMinimized(WXdgToplevelSurface *surface) const {
+bool WaylibSurfaceAdapter::isMinimized(WToplevelSurface *surface) const {
     const int row = m_model->indexOf(surface);
     if (const auto *entry = m_model->entryAt(row)) {
         return entry->minimized;
@@ -819,7 +952,7 @@ bool WaylibSurfaceAdapter::isMinimized(WXdgToplevelSurface *surface) const {
     return false;
 }
 
-bool WaylibSurfaceAdapter::isMaximized(WXdgToplevelSurface *surface) const {
+bool WaylibSurfaceAdapter::isMaximized(WToplevelSurface *surface) const {
     const int row = m_model->indexOf(surface);
     if (const auto *entry = m_model->entryAt(row)) {
         return entry->maximized;
@@ -835,6 +968,112 @@ bool WaylibSurfaceAdapter::isSurfaceOpaque(WSurface *surface) const {
 }
 
 void WaylibSurfaceAdapter::onToplevelAdded(WXdgToplevelSurface *surface) {
+    registerManagedToplevel(surface, false);
+}
+
+void WaylibSurfaceAdapter::onToplevelRemoved(WXdgToplevelSurface *surface) {
+    removeSurfaceInternal(surface, true);
+}
+
+void WaylibSurfaceAdapter::onXWaylandSurfaceAdded(WXWaylandSurface *surface) {
+    if (!surface) {
+        return;
+    }
+    if (surface->isBypassManager()) {
+        registerXWaylandOverlay(surface);
+    } else {
+        registerManagedToplevel(surface, true);
+    }
+}
+
+void WaylibSurfaceAdapter::onXWaylandSurfaceRemoved(WXWaylandSurface *surface) {
+    if (!surface) {
+        return;
+    }
+    removeXWaylandOverlayInternal(surface);
+    removeSurfaceInternal(surface, true);
+}
+
+void WaylibSurfaceAdapter::registerXWaylandOverlay(WXWaylandSurface *surface) {
+    if (!surface || m_xwaylandOverlayModel->indexOf(surface) >= 0) {
+        return;
+    }
+    WaylibXWaylandOverlayModel::Entry entry;
+    entry.xwaylandSurface = surface;
+    m_xwaylandOverlayModel->appendEntry(entry);
+
+    if (surface->surface() && m_outputAdapter && m_outputAdapter->primaryOutput()) {
+        surface->surface()->enterOutput(m_outputAdapter->primaryOutput());
+    }
+
+    QPointer<WXWaylandSurface> safeXw(surface);
+    connect(surface, &WToplevelSurface::surfaceChanged, this, [this, safeXw]() {
+        if (!safeXw) {
+            return;
+        }
+        const int row = m_xwaylandOverlayModel->indexOf(safeXw.data());
+        if (row >= 0) {
+            m_xwaylandOverlayModel->notifyRowChanged(row, {WaylibXWaylandOverlayModel::SurfaceRole});
+        }
+        if (safeXw->surface() && m_outputAdapter && m_outputAdapter->primaryOutput()) {
+            safeXw->surface()->enterOutput(m_outputAdapter->primaryOutput());
+        }
+    });
+    connect(surface, &WXWaylandSurface::geometryChanged, this, [this, safeXw]() {
+        if (!safeXw) {
+            return;
+        }
+        const int row = m_xwaylandOverlayModel->indexOf(safeXw.data());
+        if (row >= 0) {
+            m_xwaylandOverlayModel->notifyRowChanged(row, {
+                WaylibXWaylandOverlayModel::OverlayXRole,
+                WaylibXWaylandOverlayModel::OverlayYRole,
+                WaylibXWaylandOverlayModel::OverlayWidthRole,
+                WaylibXWaylandOverlayModel::OverlayHeightRole,
+            });
+        }
+    });
+    connect(surface, &WXWaylandSurface::requestConfigure,
+            this, [this, safeXw](QRect geometry, WXWaylandSurface::ConfigureFlags) {
+        if (!safeXw) {
+            return;
+        }
+        safeXw->configure(geometry);
+    });
+    connect(surface, &WXWaylandSurface::bypassManagerChanged, this, [this, safeXw]() {
+        if (!safeXw || safeXw->isBypassManager()) {
+            return;
+        }
+        removeXWaylandOverlayInternal(safeXw.data());
+        registerManagedToplevel(safeXw.data(), true);
+    });
+    connect(surface, &WXWaylandSurface::aboutToDissociate, this, [this, surface]() {
+        removeXWaylandOverlayInternal(surface);
+    });
+    connect(surface, &WToplevelSurface::beforeDestroy, this, [this, surface]() {
+        removeXWaylandOverlayInternal(surface);
+    });
+    connect(surface, &QObject::destroyed, this, [this, surface]() {
+        removeXWaylandOverlayInternal(surface);
+    });
+
+    qInfo() << "[SGE-WAYLIB] XWayland override_redirect added:" << surface->geometry();
+    Q_EMIT xwaylandOverlaysChanged();
+}
+
+void WaylibSurfaceAdapter::removeXWaylandOverlayInternal(WXWaylandSurface *surface) {
+    const int row = m_xwaylandOverlayModel->indexOf(surface);
+    if (row < 0) {
+        return;
+    }
+    if (surface) {
+        surface->disconnect(this);
+    }
+    m_xwaylandOverlayModel->removeRowAt(row);
+    Q_EMIT xwaylandOverlaysChanged();
+}
+
+void WaylibSurfaceAdapter::registerManagedToplevel(WToplevelSurface *surface, bool isXWayland) {
     if (!surface || m_model->indexOf(surface) >= 0) {
         return;
     }
@@ -843,6 +1082,7 @@ void WaylibSurfaceAdapter::onToplevelAdded(WXdgToplevelSurface *surface) {
     entry.surfaceId = ++m_nextSurfaceId;
     entry.shellSurface = surface;
     entry.zOrder = ++m_nextZOrder;
+    entry.isXWayland = isXWayland;
     if (auto *ws = WorkspaceManagerService::instance()) {
         entry.workspaceIndex = qBound(0, ws->currentWorkspace(), qMax(0, ws->totalWorkspaces() - 1));
     } else {
@@ -853,7 +1093,23 @@ void WaylibSurfaceAdapter::onToplevelAdded(WXdgToplevelSurface *surface) {
     entry.activated = false;
     m_model->appendEntry(entry);
 
-    QPointer<WXdgToplevelSurface> safeSurface(surface);
+    QPointer<WToplevelSurface> safeSurface(surface);
+
+    connect(surface, &WToplevelSurface::surfaceChanged, this, [this, safeSurface]() {
+        if (!safeSurface) {
+            return;
+        }
+        const int row = m_model->indexOf(safeSurface.data());
+        if (row >= 0) {
+            m_model->notifyRowChanged(row, {WaylibSurfaceListModel::SurfaceRole});
+        }
+        if (safeSurface->surface() && m_outputAdapter && m_outputAdapter->primaryOutput()) {
+            safeSurface->surface()->enterOutput(m_outputAdapter->primaryOutput());
+        }
+        if (m_activeSurface.data() == safeSurface.data()) {
+            syncSeatFocus(safeSurface.data());
+        }
+    });
 
     connect(surface, &WToplevelSurface::titleChanged, this, [this, safeSurface]() {
         if (!safeSurface) {
@@ -981,16 +1237,58 @@ void WaylibSurfaceAdapter::onToplevelAdded(WXdgToplevelSurface *surface) {
         removeSurfaceInternal(surface, false);
     });
 
-    qInfo() << "[SGE-WAYLIB] XDG toplevel added:" << surface->title() << "appId=" << surface->appId();
+    if (auto *xw = qobject_cast<WXWaylandSurface *>(surface)) {
+        QPointer<WXWaylandSurface> safeXw(xw);
+        connect(xw, &WXWaylandSurface::requestActivate, this, [this, safeXw]() {
+            if (safeXw) {
+                activateSurface(safeXw.data());
+            }
+        });
+        connect(xw, &WXWaylandSurface::requestConfigure,
+                this, [this, safeXw](QRect geometry, WXWaylandSurface::ConfigureFlags flags) {
+            if (!safeXw) {
+                return;
+            }
+            const int row = m_model->indexOf(safeXw.data());
+            if (const auto *entryPtr = m_model->entryAt(row)) {
+                if (entryPtr->maximized) {
+                    return;
+                }
+            }
+            QRect nextGeom = safeXw->geometry();
+            if (flags.testFlag(WXWaylandSurface::XCB_CONFIG_WINDOW_X)) {
+                nextGeom.moveLeft(geometry.x());
+            }
+            if (flags.testFlag(WXWaylandSurface::XCB_CONFIG_WINDOW_Y)) {
+                nextGeom.moveTop(geometry.y());
+            }
+            if (flags.testFlag(WXWaylandSurface::XCB_CONFIG_WINDOW_WIDTH)) {
+                nextGeom.setWidth(qMax(1, geometry.width()));
+            }
+            if (flags.testFlag(WXWaylandSurface::XCB_CONFIG_WINDOW_HEIGHT)) {
+                nextGeom.setHeight(qMax(1, geometry.height()));
+            }
+            safeXw->configure(nextGeom);
+        });
+        connect(xw, &WXWaylandSurface::bypassManagerChanged, this, [this, safeXw]() {
+            if (!safeXw || !safeXw->isBypassManager()) {
+                return;
+            }
+            removeSurfaceInternal(safeXw.data(), true);
+            registerXWaylandOverlay(safeXw.data());
+        });
+        connect(xw, &WXWaylandSurface::aboutToDissociate, this, [this, xw]() {
+            removeSurfaceInternal(xw, true);
+        });
+    }
+
+    qInfo() << (isXWayland ? "[SGE-WAYLIB] XWayland toplevel added:" : "[SGE-WAYLIB] XDG toplevel added:")
+            << surface->title() << "appId=" << surface->appId();
     if (surface->surface() && m_outputAdapter && m_outputAdapter->primaryOutput()) {
         surface->surface()->enterOutput(m_outputAdapter->primaryOutput());
     }
     Q_EMIT surfaceAdded(surface);
     activateSurface(surface);
-}
-
-void WaylibSurfaceAdapter::onToplevelRemoved(WXdgToplevelSurface *surface) {
-    removeSurfaceInternal(surface, true);
 }
 
 void WaylibSurfaceAdapter::onPopupAdded(WXdgPopupSurface *popup) {
@@ -1048,7 +1346,7 @@ void WaylibSurfaceAdapter::removePopupInternal(WXdgPopupSurface *popup, bool emi
     Q_EMIT popupsChanged();
 }
 
-void WaylibSurfaceAdapter::removeSurfaceInternal(WXdgToplevelSurface *surface, bool emitRemoved) {
+void WaylibSurfaceAdapter::removeSurfaceInternal(WToplevelSurface *surface, bool emitRemoved) {
     const int row = m_model->indexOf(surface);
     if (row < 0) {
         return;
@@ -1065,7 +1363,7 @@ void WaylibSurfaceAdapter::removeSurfaceInternal(WXdgToplevelSurface *surface, b
 
     if (wasActive) {
         m_activeSurface.clear();
-        WXdgToplevelSurface *next = topVisibleSurface();
+        WToplevelSurface *next = topVisibleSurface();
         if (next) {
             activateSurface(next);
         } else {
@@ -1075,20 +1373,20 @@ void WaylibSurfaceAdapter::removeSurfaceInternal(WXdgToplevelSurface *surface, b
     }
 
     if (emitRemoved) {
-        qInfo() << "[SGE-WAYLIB] XDG toplevel removed:" << title;
+        qInfo() << "[SGE-WAYLIB] Toplevel removed:" << title;
         Q_EMIT surfaceRemoved(surface);
     }
     Q_EMIT surfacesChanged();
 }
 
-WXdgToplevelSurface *WaylibSurfaceAdapter::topVisibleSurfaceForWorkspace(
+WToplevelSurface *WaylibSurfaceAdapter::topVisibleSurfaceForWorkspace(
     int workspaceIndex,
-    WXdgToplevelSurface *exclude) const {
-    WXdgToplevelSurface *best = nullptr;
+    WToplevelSurface *exclude) const {
+    WToplevelSurface *best = nullptr;
     int bestZ = -1;
     const auto &entries = m_model->entries();
     for (const auto &entry : entries) {
-        WXdgToplevelSurface *candidate = entry.shellSurface.data();
+        WToplevelSurface *candidate = entry.shellSurface.data();
         if (!candidate || candidate == exclude || entry.minimized || entry.workspaceIndex != workspaceIndex) {
             continue;
         }
@@ -1100,18 +1398,18 @@ WXdgToplevelSurface *WaylibSurfaceAdapter::topVisibleSurfaceForWorkspace(
     return best;
 }
 
-WXdgToplevelSurface *WaylibSurfaceAdapter::topVisibleSurface(WXdgToplevelSurface *exclude) const {
+WToplevelSurface *WaylibSurfaceAdapter::topVisibleSurface(WToplevelSurface *exclude) const {
     const int activeWs = WorkspaceManagerService::instance()
                              ? WorkspaceManagerService::instance()->currentWorkspace()
                              : 0;
-    if (WXdgToplevelSurface *inWs = topVisibleSurfaceForWorkspace(activeWs, exclude)) {
+    if (WToplevelSurface *inWs = topVisibleSurfaceForWorkspace(activeWs, exclude)) {
         return inWs;
     }
-    WXdgToplevelSurface *best = nullptr;
+    WToplevelSurface *best = nullptr;
     int bestZ = -1;
     const auto &entries = m_model->entries();
     for (const auto &entry : entries) {
-        WXdgToplevelSurface *candidate = entry.shellSurface.data();
+        WToplevelSurface *candidate = entry.shellSurface.data();
         if (!candidate || candidate == exclude || entry.minimized) {
             continue;
         }
@@ -1123,7 +1421,7 @@ WXdgToplevelSurface *WaylibSurfaceAdapter::topVisibleSurface(WXdgToplevelSurface
     return best;
 }
 
-void WaylibSurfaceAdapter::syncSeatFocus(WXdgToplevelSurface *surface) {
+void WaylibSurfaceAdapter::syncSeatFocus(WToplevelSurface *surface) {
     if (!m_seat || !m_seat->handle()) {
         return;
     }

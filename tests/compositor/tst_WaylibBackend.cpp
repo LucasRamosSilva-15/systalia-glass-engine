@@ -13,11 +13,15 @@
 #include <woutputviewport.h>
 #include <wseat.h>
 #include <wserver.h>
+#include <wtoplevelsurface.h>
 #include <wxdgdecorationmanager.h>
 #include <wxdgpopupsurface.h>
 #include <wxdgpopupsurfaceitem.h>
 #include <wxdgtoplevelsurface.h>
 #include <wxdgtoplevelsurfaceitem.h>
+#include <wxwayland.h>
+#include <wxwaylandsurface.h>
+#include <wxwaylandsurfaceitem.h>
 
 #include <QAbstractListModel>
 #include <QCoreApplication>
@@ -38,8 +42,8 @@ WAYLIB_SERVER_USE_NAMESPACE
 
 namespace {
 
-WXdgToplevelSurfaceItem *findToplevelItemInLayer(QQuickItem *clientLayer, WXdgToplevelSurface *target) {
-    if (!clientLayer) {
+WSurfaceItem *findToplevelItemInLayer(QQuickItem *clientLayer, WToplevelSurface *target) {
+    if (!clientLayer || !target) {
         return nullptr;
     }
     for (QQuickItem *delegateRoot : clientLayer->childItems()) {
@@ -48,6 +52,37 @@ WXdgToplevelSurfaceItem *findToplevelItemInLayer(QQuickItem *clientLayer, WXdgTo
                 if (item->shellSurface() == target) {
                     return item;
                 }
+            }
+            if (auto *item = qobject_cast<WXWaylandSurfaceItem *>(child)) {
+                if (item->shellSurface() == target) {
+                    return item;
+                }
+            }
+        }
+    }
+    return nullptr;
+}
+
+QQuickItem *findFrameForToplevelItem(QQuickItem *item) {
+    for (QQuickItem *p = item ? item->parentItem() : nullptr; p; p = p->parentItem()) {
+        if (p->property("windowShellSurface").isValid()) {
+            return p;
+        }
+    }
+    return nullptr;
+}
+
+WXWaylandSurfaceItem *findXWaylandOverlayItemInLayer(QQuickItem *overlayLayer) {
+    if (!overlayLayer) {
+        return nullptr;
+    }
+    for (QQuickItem *delegateRoot : overlayLayer->childItems()) {
+        if (auto *direct = qobject_cast<WXWaylandSurfaceItem *>(delegateRoot)) {
+            return direct;
+        }
+        for (QQuickItem *child : delegateRoot->findChildren<QQuickItem *>()) {
+            if (auto *item = qobject_cast<WXWaylandSurfaceItem *>(child)) {
+                return item;
             }
         }
     }
@@ -120,6 +155,7 @@ private slots:
     void windowControllerAndInternalStateCppLogic();
     void headlessAndMultiWindowValoShellLifecycle();
     void waylandProtocolsAndXdgDecorationNegotiation();
+    void xwaylandIsolatedLifecycleAndOverrideRedirect();
     void multiClientWorkspaceMoveAndFocusCycleE2E();
 
 private:
@@ -154,7 +190,13 @@ bool tst_WaylibBackend::ensureLiveSession(const QString &socketPrefix) {
         return true;
     }
     m_rootObj.reset();
-    m_adapter.reset();
+    if (m_adapter) {
+        m_adapter->shutdown();
+        m_adapter.reset();
+    }
+    m_renderWindow = nullptr;
+    m_engine.reset();
+    QCoreApplication::processEvents();
     m_engine = std::make_unique<QQmlApplicationEngine>();
     m_engine->addImportPath(QStringLiteral(SGE_WAYLIB_QML_IMPORT_PATH));
     m_engine->addImageProvider(QStringLiteral("desktopIcons"), new DesktopIconProvider());
@@ -181,6 +223,10 @@ bool tst_WaylibBackend::ensureLiveSession(const QString &socketPrefix) {
     const QString customSocket = QStringLiteral("%1-%2")
                                      .arg(socketPrefix)
                                      .arg(QCoreApplication::applicationPid());
+    if (auto *launcher = m_engine->singletonInstance<ProcessLauncherService *>(
+            QStringLiteral("Systalia.System"), QStringLiteral("ProcessLauncher"))) {
+        m_adapter->bindProcessLauncher(launcher, true);
+    }
     if (!m_adapter->initialize(m_renderWindow, m_engine.get(),
                                WaylibCompositorAdapter::BackendMode::Headless, customSocket)) {
         qWarning().noquote() << m_adapter->lastError();
@@ -379,6 +425,15 @@ void tst_WaylibBackend::multiClientWorkspaceMoveAndFocusCycleE2E() {
     QVERIFY(!adapter.isRunning());
     QCOMPARE(adapter.outputAdapter()->outputCount(), 0);
     adapter.shutdown();
+    QProcess pgrep;
+    pgrep.start(QStringLiteral("pgrep"),
+                {QStringLiteral("-P"), QString::number(QCoreApplication::applicationPid()),
+                 QStringLiteral("Xwayland")});
+    pgrep.waitForFinished(2000);
+    QVERIFY2(pgrep.exitCode() != 0, "Processo Xwayland órfão detectado após shutdown()");
+    m_adapter.reset();
+    m_renderWindow = nullptr;
+    m_engine.reset();
     if (clientB.state() != QProcess::NotRunning) {
         if (!clientB.waitForFinished(3000)) {
             clientB.terminate();
@@ -459,6 +514,11 @@ void tst_WaylibBackend::headlessAndMultiWindowValoShellLifecycle() {
     QSignalSpy startedSpy(&adapter, &WaylibCompositorAdapter::initialized);
     QSignalSpy surfaceAddedSpy(adapter.surfaceAdapter(), &WaylibSurfaceAdapter::surfaceAdded);
     QSignalSpy surfaceRemovedSpy(adapter.surfaceAdapter(), &WaylibSurfaceAdapter::surfaceRemoved);
+
+    if (auto *launcher = engine.singletonInstance<ProcessLauncherService *>(
+            QStringLiteral("Systalia.System"), QStringLiteral("ProcessLauncher"))) {
+        adapter.bindProcessLauncher(launcher, true);
+    }
 
     QVERIFY2(adapter.initialize(renderWindow, &engine,
                                 WaylibCompositorAdapter::BackendMode::Headless, customSocket),
@@ -676,7 +736,7 @@ void tst_WaylibBackend::headlessAndMultiWindowValoShellLifecycle() {
         QVERIFY2(soloClient.waitForStarted(3000), qPrintable(soloClient.errorString()));
 
         QVERIFY(waitUntil([&]() { return surfaceAddedSpy.count() >= 1; }, 5000));
-        auto *surf = qobject_cast<WXdgToplevelSurface *>(surfaceAdapter->surfaces().first());
+        auto *surf = qobject_cast<WToplevelSurface *>(surfaceAdapter->surfaces().first());
         QVERIFY(surf != nullptr);
         QVERIFY(waitUntil([&]() { return findToplevelItemInLayer(clientLayer, surf) != nullptr; }, 3000));
         QCOMPARE(surfaceAdapter->surfaceCount(), 1);
@@ -803,7 +863,7 @@ void tst_WaylibBackend::headlessAndMultiWindowValoShellLifecycle() {
     }
 
     // Transparência inter-janelas para clientes Wayland: frame frontal B recebe estágio composto != wallpaperOnly
-    auto *frameBInit = findToplevelItemInLayer(clientLayer, surfB)->parentItem()->parentItem();
+    auto *frameBInit = findFrameForToplevelItem(findToplevelItemInLayer(clientLayer, surfB));
     QVERIFY(frameBInit != nullptr);
     QTRY_VERIFY(frameBInit->property("backdropSource").value<QObject *>() != backdropSource);
 
@@ -834,7 +894,7 @@ void tst_WaylibBackend::headlessAndMultiWindowValoShellLifecycle() {
     QObject *rootItem = rootObj;
     auto *toplevelItemAInit = findToplevelItemInLayer(clientLayer, surfA);
     QVERIFY(toplevelItemAInit != nullptr);
-    auto *frameAMaxTest = toplevelItemAInit->parentItem()->parentItem();
+    auto *frameAMaxTest = findFrameForToplevelItem(toplevelItemAInit);
     QVERIFY(frameAMaxTest != nullptr);
     const qreal preMaxX = frameAMaxTest->property("normalX").toReal();
     const qreal preMaxY = frameAMaxTest->property("normalY").toReal();
@@ -872,7 +932,7 @@ void tst_WaylibBackend::headlessAndMultiWindowValoShellLifecycle() {
     auto *toplevelItemA = findToplevelItemInLayer(clientLayer, surfA);
     QVERIFY(toplevelItemA != nullptr);
     QVERIFY(toplevelItemA->subsurfacesVisible());
-    auto *frameA = toplevelItemA->parentItem()->parentItem();
+    auto *frameA = findFrameForToplevelItem(toplevelItemA);
     QVERIFY(frameA != nullptr);
     QVERIFY(frameA->property("radius").toReal() > 0.0);
     QVERIFY(frameA->findChild<QQuickItem *>(QStringLiteral("clientDecorationV2")) != nullptr);
@@ -1065,6 +1125,143 @@ void tst_WaylibBackend::headlessAndMultiWindowValoShellLifecycle() {
                && clientB.state() == QProcess::NotRunning;
     }, 5000));
     QCOMPARE(clientB.exitCode(), 0);
+}
+
+void tst_WaylibBackend::xwaylandIsolatedLifecycleAndOverrideRedirect() {
+    if (!QFile::exists(QStringLiteral("/usr/bin/Xwayland"))) {
+        QSKIP("/usr/bin/Xwayland não está instalado neste ambiente");
+    }
+
+    QVERIFY(ensureLiveSession(QStringLiteral("systalia-waylib-xwayland")));
+    WaylibCompositorAdapter *adapter = m_adapter.get();
+    WaylibSurfaceAdapter *surfaceAdapter = adapter->surfaceAdapter();
+    WOutputRenderWindow *renderWindow = m_renderWindow;
+    QQmlApplicationEngine *engine = m_engine.get();
+    QVERIFY(adapter != nullptr && surfaceAdapter != nullptr && renderWindow != nullptr && engine != nullptr);
+
+    QTRY_VERIFY_WITH_TIMEOUT(adapter->xwaylandEnabled(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!adapter->xwaylandDisplayName().isEmpty(), 5000);
+    const QString xwaylandDisplay = adapter->xwaylandDisplayName();
+    const QString hostDisplay = qEnvironmentVariable("DISPLAY");
+    if (!hostDisplay.isEmpty()) {
+        QVERIFY2(xwaylandDisplay != hostDisplay,
+                 qPrintable(QStringLiteral("XWayland isolado não pode colidir com DISPLAY do host (%1)")
+                                .arg(hostDisplay)));
+    }
+
+    auto *launcher = engine->singletonInstance<ProcessLauncherService *>(
+        QStringLiteral("Systalia.System"), QStringLiteral("ProcessLauncher"));
+    QVERIFY(launcher != nullptr);
+    QTRY_COMPARE(launcher->waylandDisplay(), adapter->socketName());
+    QTRY_COMPARE(launcher->xwaylandDisplay(), xwaylandDisplay);
+    QVERIFY(launcher->isolatedNestedSession());
+
+    const QProcessEnvironment x11Env = ProcessLauncherService::waylandProcessEnvironment(
+        adapter->socketName(), true, xwaylandDisplay);
+    QCOMPARE(x11Env.value(QStringLiteral("DISPLAY")), xwaylandDisplay);
+    QCOMPARE(x11Env.value(QStringLiteral("WAYLAND_DISPLAY")), adapter->socketName());
+
+    auto *clientLayer = renderWindow->findChild<QQuickItem *>(QStringLiteral("waylibClientLayer"));
+    auto *overlayLayer = renderWindow->findChild<QQuickItem *>(QStringLiteral("waylibXWaylandOverlayLayer"));
+    QVERIFY(clientLayer != nullptr);
+    QVERIFY(overlayLayer != nullptr);
+    QVERIFY(surfaceAdapter->xwaylandOverlayModel() != nullptr);
+
+    const QString clientBin = QCoreApplication::applicationDirPath() + QStringLiteral("/tst_waylib_test_client");
+    QVERIFY2(QFile::exists(clientBin), qPrintable(clientBin));
+
+    QSignalSpy surfaceAddedSpy(surfaceAdapter, &WaylibSurfaceAdapter::surfaceAdded);
+    QSignalSpy surfaceRemovedSpy(surfaceAdapter, &WaylibSurfaceAdapter::surfaceRemoved);
+
+    QProcess x11Client;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.remove(QStringLiteral("WAYLAND_DISPLAY"));
+    env.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("xcb"));
+    env.insert(QStringLiteral("DISPLAY"), xwaylandDisplay);
+    env.insert(QStringLiteral("SGE_TEST_CLIENT_TITLE"), QStringLiteral("XWayland Client Alpha"));
+    env.insert(QStringLiteral("SGE_TEST_CLIENT_APP_ID"), QStringLiteral("sge-xwayland-client"));
+    env.insert(QStringLiteral("SGE_TEST_CLIENT_POPUP"), QStringLiteral("1"));
+    env.insert(QStringLiteral("SGE_TEST_CLIENT_MS"), QStringLiteral("15000"));
+    x11Client.setProcessEnvironment(env);
+    x11Client.start(clientBin, {QStringLiteral("-platform"), QStringLiteral("xcb")});
+    QVERIFY2(x11Client.waitForStarted(3000), qPrintable(x11Client.errorString()));
+
+    QVERIFY(waitUntil([&]() {
+        for (QObject *obj : surfaceAdapter->surfaces()) {
+            if (auto *xw = qobject_cast<WXWaylandSurface *>(obj)) {
+                if (xw->title() == QStringLiteral("XWayland Client Alpha") && xw->surface() != nullptr) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }, 6000));
+    WXWaylandSurface *xwSurf = nullptr;
+    int xwRow = -1;
+    const auto allSurfaces = surfaceAdapter->surfaces();
+    for (int i = 0; i < allSurfaces.size(); ++i) {
+        if (auto *xw = qobject_cast<WXWaylandSurface *>(allSurfaces.at(i))) {
+            if (xw->title() == QStringLiteral("XWayland Client Alpha")) {
+                xwSurf = xw;
+                xwRow = i;
+                break;
+            }
+        }
+    }
+    WToplevelSurface *surf = xwSurf;
+    QVERIFY2(xwSurf != nullptr, "Superfície X11 deveria ser WXWaylandSurface");
+    QVERIFY(!xwSurf->isBypassManager());
+
+    QAbstractListModel *winModel = surfaceAdapter->windowModel();
+    QVERIFY(winModel != nullptr);
+    QVERIFY(winModel->rowCount() >= 1);
+    const int initialWinRows = winModel->rowCount();
+    const QHash<int, QByteArray> roles = winModel->roleNames();
+    const int isXWaylandRole = roles.key(QByteArrayLiteral("isXWayland"), -1);
+    QVERIFY(isXWaylandRole >= 0);
+    QCOMPARE(winModel->data(winModel->index(xwRow, 0), isXWaylandRole).toBool(), true);
+
+    QVERIFY(waitUntil([&]() {
+        return qobject_cast<WXWaylandSurfaceItem *>(findToplevelItemInLayer(clientLayer, surf)) != nullptr;
+    }, 5000));
+
+    // Override-redirect (Qt::ToolTip 140x90) deve ir para xwaylandOverlayModel, sem poluir windowModel
+    QAbstractListModel *overlayModel = surfaceAdapter->xwaylandOverlayModel();
+    const int overlayWidthRole = overlayModel->roleNames().key(QByteArrayLiteral("overlayWidth"), -1);
+    QVERIFY(overlayWidthRole >= 0);
+    auto hasTooltipOverlay = [&]() {
+        for (int r = 0; r < overlayModel->rowCount(); ++r) {
+            if (overlayModel->data(overlayModel->index(r, 0), overlayWidthRole).toReal() >= 100.0) {
+                return true;
+            }
+        }
+        return false;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(hasTooltipOverlay(), 5000);
+    QCOMPARE(winModel->rowCount(), initialWinRows);
+    QTRY_VERIFY_WITH_TIMEOUT(findXWaylandOverlayItemInLayer(overlayLayer) != nullptr, 3000);
+
+    // Ciclo de foco, resize, maximize e fechamento limpo
+    QPointer<WToplevelSurface> safeSurf(surf);
+    surfaceAdapter->activateSurface(surf);
+    QTRY_COMPARE(surfaceAdapter->activeSurface(), safeSurf.data());
+    surfaceAdapter->resizeSurface(surf, 520, 360);
+    renderWindow->update();
+    QTRY_VERIFY_WITH_TIMEOUT(safeSurf
+                                 && (safeSurf->getContentGeometry().width() >= 500
+                                     || (safeSurf->surface() && safeSurf->surface()->size().width() >= 500)),
+                             5000);
+    surfaceAdapter->toggleMaximize(safeSurf.data());
+    QVERIFY(surfaceAdapter->isMaximized(safeSurf.data()));
+
+    surfaceAdapter->requestClose(safeSurf.data());
+    QVERIFY(waitUntil([&]() {
+        return x11Client.state() == QProcess::NotRunning;
+    }, 5000));
+    QCOMPARE(x11Client.exitStatus(), QProcess::NormalExit);
+    QCOMPARE(x11Client.exitCode(), 0);
+    QTRY_COMPARE(surfaceAdapter->surfaceCount(), 0);
+    QTRY_VERIFY_WITH_TIMEOUT(!hasTooltipOverlay(), 3000);
 }
 
 int main(int argc, char *argv[]) {

@@ -1,5 +1,6 @@
 #include "compositor/waylib/WaylibCompositorAdapter.hpp"
 #include "services/applications/AppRegistryService.hpp"
+#include "services/applications/ProcessLauncherService.hpp"
 
 #include <woutputrenderwindow.h>
 #include <wserver.h>
@@ -111,6 +112,12 @@ int main(int argc, char *argv[]) {
     const auto mode = parser.isSet(optHeadless)
                           ? Systalia::Compositor::WaylibBackend::WaylibCompositorAdapter::BackendMode::Headless
                           : Systalia::Compositor::WaylibBackend::WaylibCompositorAdapter::BackendMode::NestedWayland;
+    if (auto *launcher = engine.singletonInstance<ProcessLauncherService *>(
+            QStringLiteral("Systalia.System"), QStringLiteral("ProcessLauncher"))) {
+        adapter.bindProcessLauncher(
+            launcher,
+            mode == Systalia::Compositor::WaylibBackend::WaylibCompositorAdapter::BackendMode::NestedWayland);
+    }
     if (!adapter.initialize(renderWindow, &engine, mode, parser.value(optSocket))) {
         std::cerr << "[FAIL] WaylibCompositorAdapter::initialize: "
                   << adapter.lastError().toStdString() << "\n";

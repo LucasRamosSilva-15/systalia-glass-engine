@@ -9,6 +9,7 @@
 #include <wseat.h>
 #include <wserver.h>
 #include <wxdgdecorationmanager.h>
+#include <wxwayland.h>
 
 #include <QObject>
 #include <QPointer>
@@ -24,6 +25,7 @@ class WServer;
 class WSocket;
 class WXdgDecorationManager;
 class WXdgShell;
+class WXWayland;
 WAYLIB_SERVER_END_NAMESPACE
 
 struct wlr_allocator;
@@ -31,6 +33,7 @@ struct wlr_compositor;
 struct wlr_renderer;
 
 class QQmlEngine;
+class ProcessLauncherService;
 
 namespace Systalia::Compositor::WaylibBackend {
 
@@ -46,6 +49,8 @@ class WaylibCompositorAdapter final : public QObject {
     Q_PROPERTY(QString cursorShapeKey READ cursorShapeKey NOTIFY cursorVisualChanged)
     Q_PROPERTY(QString compositorCursorOverride READ compositorCursorOverride WRITE setCompositorCursorOverride NOTIFY compositorCursorOverrideChanged)
     Q_PROPERTY(QString hoveredCursorKey READ hoveredCursorKey WRITE setHoveredCursorKey NOTIFY hoveredCursorKeyChanged)
+    Q_PROPERTY(bool xwaylandEnabled READ xwaylandEnabled NOTIFY xwaylandEnabledChanged)
+    Q_PROPERTY(QString xwaylandDisplayName READ xwaylandDisplayName NOTIFY xwaylandDisplayNameChanged)
 
 public:
     enum class BackendMode {
@@ -77,6 +82,10 @@ public:
     [[nodiscard]] WAYLIB_SERVER_NAMESPACE::WXdgDecorationManager *xdgDecorationManager() const noexcept {
         return m_xdgDecorationManager.data();
     }
+    [[nodiscard]] WAYLIB_SERVER_NAMESPACE::WXWayland *xwayland() const noexcept { return m_xwayland.data(); }
+    [[nodiscard]] bool xwaylandEnabled() const noexcept { return m_xwaylandEnabled; }
+    [[nodiscard]] QString xwaylandDisplayName() const noexcept { return m_xwaylandDisplayName; }
+    void bindProcessLauncher(ProcessLauncherService *launcher, bool isolatedNestedSession);
     [[nodiscard]] WAYLIB_SERVER_NAMESPACE::WServer *server() const noexcept { return m_server.data(); }
     [[nodiscard]] WAYLIB_SERVER_NAMESPACE::WBackend *backend() const noexcept { return m_backend.data(); }
     [[nodiscard]] QString cursorShapeKey() const noexcept { return m_cursorShapeKey; }
@@ -93,6 +102,8 @@ Q_SIGNALS:
     void cursorVisualChanged();
     void compositorCursorOverrideChanged();
     void hoveredCursorKeyChanged();
+    void xwaylandEnabledChanged();
+    void xwaylandDisplayNameChanged();
 
 private:
     void onInputAdded(WAYLIB_SERVER_NAMESPACE::WInputDevice *device);
@@ -109,6 +120,7 @@ private:
     QPointer<WAYLIB_SERVER_NAMESPACE::WBackend> m_backend;
     QPointer<WAYLIB_SERVER_NAMESPACE::WXdgShell> m_xdgShell;
     QPointer<WAYLIB_SERVER_NAMESPACE::WXdgDecorationManager> m_xdgDecorationManager;
+    QPointer<WAYLIB_SERVER_NAMESPACE::WXWayland> m_xwayland;
     QPointer<WAYLIB_SERVER_NAMESPACE::WSocket> m_socket;
 
     wlr_renderer *m_renderer = nullptr;
@@ -116,7 +128,9 @@ private:
     wlr_compositor *m_compositor = nullptr;
 
     bool m_running = false;
+    bool m_xwaylandEnabled = false;
     QString m_socketName;
+    QString m_xwaylandDisplayName;
     QString m_lastError;
     QString m_cursorShapeKey = QStringLiteral("default");
     QString m_compositorCursorOverride;

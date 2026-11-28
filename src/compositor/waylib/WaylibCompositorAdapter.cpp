@@ -22,6 +22,7 @@
 #include <wsocket.h>
 #include <wxdgdecorationmanager.h>
 #include <wxdgshell.h>
+#include <wxwayland.h>
 
 #include <wlr_all.h>
 extern "C" {
@@ -33,6 +34,7 @@ extern "C" {
 #include <QFileInfo>
 #include <QJSEngine>
 #include <QQmlEngine>
+#include <QStandardPaths>
 
 WAYLIB_SERVER_USE_NAMESPACE
 
@@ -219,6 +221,39 @@ bool WaylibCompositorAdapter::initialize(WOutputRenderWindow *window,
         onInputAdded(postStartDevice);
     }
 
+    if (QStandardPaths::findExecutable(QStringLiteral("Xwayland")).isEmpty()) {
+        qWarning() << "[SGE-WAYLIB] Binário Xwayland não encontrado; suporte X11 desabilitado.";
+    } else {
+        m_xwayland = m_server->attach<WXWayland>(m_compositor, false);
+        if (m_xwayland) {
+            m_xwayland->setSeat(m_seat.data());
+            m_surfaceAdapter->attachXWayland(m_xwayland.data());
+            const QPointer<WXWayland> safeXwayland(m_xwayland);
+            connect(m_xwayland, &WXWayland::ready, this, [this, safeXwayland]() {
+                if (!safeXwayland) {
+                    return;
+                }
+                const QString display = QString::fromUtf8(safeXwayland->displayName());
+                if (!m_xwaylandEnabled) {
+                    m_xwaylandEnabled = true;
+                    Q_EMIT xwaylandEnabledChanged();
+                }
+                if (m_xwaylandDisplayName != display) {
+                    m_xwaylandDisplayName = display;
+                    Q_EMIT xwaylandDisplayNameChanged();
+                }
+                qInfo() << "[SGE-WAYLIB] XWayland pronto em DISPLAY=" << m_xwaylandDisplayName;
+            });
+            const QString initialDisplay = QString::fromUtf8(m_xwayland->displayName());
+            if (!initialDisplay.isEmpty()) {
+                m_xwaylandEnabled = true;
+                m_xwaylandDisplayName = initialDisplay;
+                Q_EMIT xwaylandEnabledChanged();
+                Q_EMIT xwaylandDisplayNameChanged();
+            }
+        }
+    }
+
     m_running = true;
     Q_EMIT runningChanged();
     Q_EMIT initialized();
@@ -240,6 +275,18 @@ void WaylibCompositorAdapter::shutdown() {
     }
     if (m_cursor) {
         m_cursor->setEventWindow(nullptr);
+    }
+    if (m_xwayland) {
+        m_xwayland->disconnect(this);
+        m_xwayland.clear();
+    }
+    if (m_xwaylandEnabled) {
+        m_xwaylandEnabled = false;
+        Q_EMIT xwaylandEnabledChanged();
+    }
+    if (!m_xwaylandDisplayName.isEmpty()) {
+        m_xwaylandDisplayName.clear();
+        Q_EMIT xwaylandDisplayNameChanged();
     }
     if (m_surfaceAdapter) {
         m_surfaceAdapter->reset();
@@ -453,6 +500,32 @@ void WaylibCompositorAdapter::updateCursorShapeKey() {
     }
     m_cursorShapeKey = nextKey;
     Q_EMIT cursorVisualChanged();
+}
+
+void WaylibCompositorAdapter::bindProcessLauncher(ProcessLauncherService *launcher, bool isolatedNestedSession) {
+    if (!launcher) {
+        return;
+    }
+    launcher->setIsolatedNestedSession(isolatedNestedSession);
+    if (!m_socketName.isEmpty()) {
+        launcher->setWaylandDisplay(m_socketName);
+    }
+    if (!m_xwaylandDisplayName.isEmpty()) {
+        launcher->setXwaylandDisplay(m_xwaylandDisplayName);
+    }
+    const QPointer<ProcessLauncherService> safeLauncher(launcher);
+    connect(this, &WaylibCompositorAdapter::socketNameChanged,
+            launcher, [this, safeLauncher]() {
+        if (safeLauncher && !m_socketName.isEmpty()) {
+            safeLauncher->setWaylandDisplay(m_socketName);
+        }
+    });
+    connect(this, &WaylibCompositorAdapter::xwaylandDisplayNameChanged,
+            launcher, [this, safeLauncher]() {
+        if (safeLauncher) {
+            safeLauncher->setXwaylandDisplay(m_xwaylandDisplayName);
+        }
+    });
 }
 
 } // namespace Systalia::Compositor::WaylibBackend

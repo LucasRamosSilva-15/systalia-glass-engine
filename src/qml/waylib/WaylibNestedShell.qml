@@ -122,20 +122,6 @@ Item {
         }
     }
 
-    Binding {
-        target: ProcessLauncher
-        property: "waylandDisplay"
-        value: root.compositorAdapter ? root.compositorAdapter.socketName : ""
-        when: root.compositorAdapter && root.compositorAdapter.socketName.length > 0
-    }
-
-    Binding {
-        target: ProcessLauncher
-        property: "isolatedNestedSession"
-        value: true
-        when: root.compositorAdapter !== null
-    }
-
     function rebuildOrderedClientFrames() {
         if (!root.compositorAdapter || !root.compositorAdapter.surfaceAdapter) {
             orderedClientFrames = []
@@ -424,6 +410,7 @@ Item {
                         required property bool activated
                         required property bool minimized
                         required property bool maximized
+                        required property bool isXWayland
                         required property int zOrder
                         required property int workspaceIndex
                         required property int index
@@ -441,6 +428,7 @@ Item {
                         slant: materialWindow.surfaceSlant
                         cornerRadius: materialWindow.cornerRadius
                         animationTime: 0.0
+                        isXWaylandClient: clientFrameDelegate.isXWayland
                         waylandSurface: surface
                         windowShellSurface: shellSurface
                         windowTitle: title
@@ -914,6 +902,32 @@ Item {
                         surface: popupDelegate.surface
                         shellSurface: popupDelegate.popupSurface
                     }
+                }
+            }
+        }
+
+        Item {
+            id: xwaylandOverlayLayer
+            objectName: "waylibXWaylandOverlayLayer"
+            anchors.fill: parent
+            z: 125
+
+            Repeater {
+                model: root.compositorAdapter && root.compositorAdapter.surfaceAdapter
+                       ? root.compositorAdapter.surfaceAdapter.xwaylandOverlayModel
+                       : null
+
+                delegate: XWaylandSurfaceItem {
+                    id: xwaylandOverlayItem
+                    objectName: "waylibXWaylandOverlayItem"
+                    required property var surface
+                    required property var xwaylandSurface
+                    required property real overlayX
+                    required property real overlayY
+                    x: overlayX
+                    y: overlayY
+                    surface: xwaylandOverlayItem.surface
+                    shellSurface: xwaylandOverlayItem.xwaylandSurface
                 }
             }
         }
