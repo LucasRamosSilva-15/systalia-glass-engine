@@ -25,6 +25,7 @@ private slots:
     void cursor11StatesMappingAndPrecedence();
     void internalWindowStateAndProcessLauncherBinding();
     void backendModeResolutionDrmGuardAndInputManager();
+    void sessionEmergencyShortcutsEvaluation();
 };
 
 void tst_WaylibCompositorUnit::initializationFailsGracefullyOnInvalidState() {
@@ -243,6 +244,37 @@ void tst_WaylibCompositorUnit::backendModeResolutionDrmGuardAndInputManager() {
     adapter.attachInputDeviceManager(&inputMgr);
     QCOMPARE(adapter.inputDeviceManager(), &inputMgr);
     QCOMPARE(adapter.attachedInputDeviceCount(), 0);
+}
+
+void tst_WaylibCompositorUnit::sessionEmergencyShortcutsEvaluation()
+{
+    int targetVt = 99;
+    bool requestQuit = true;
+
+    QVERIFY(WaylibCompositorAdapter::evaluateSessionEmergencyShortcut(
+        Qt::ControlModifier | Qt::AltModifier, Qt::Key_Backspace, &targetVt, &requestQuit));
+    QVERIFY(requestQuit);
+    QCOMPARE(targetVt, 0);
+
+    QVERIFY(WaylibCompositorAdapter::evaluateSessionEmergencyShortcut(
+        Qt::ControlModifier | Qt::AltModifier, Qt::Key_F2, &targetVt, &requestQuit));
+    QVERIFY(!requestQuit);
+    QCOMPARE(targetVt, 2);
+
+    QVERIFY(WaylibCompositorAdapter::evaluateSessionEmergencyShortcut(
+        Qt::ControlModifier | Qt::AltModifier, Qt::Key_F3, &targetVt, &requestQuit));
+    QVERIFY(!requestQuit);
+    QCOMPARE(targetVt, 3);
+
+    QVERIFY(!WaylibCompositorAdapter::evaluateSessionEmergencyShortcut(
+        Qt::NoModifier, Qt::Key_Backspace, &targetVt, &requestQuit));
+    QVERIFY(!requestQuit);
+    QCOMPARE(targetVt, 0);
+
+    QVERIFY(!WaylibCompositorAdapter::evaluateSessionEmergencyShortcut(
+        Qt::ControlModifier, Qt::Key_C, &targetVt, &requestQuit));
+    QVERIFY(!requestQuit);
+    QCOMPARE(targetVt, 0);
 }
 
 int main(int argc, char *argv[]) {

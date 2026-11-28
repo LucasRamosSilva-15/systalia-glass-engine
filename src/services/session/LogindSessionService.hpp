@@ -102,6 +102,7 @@ public:
     Q_INVOKABLE bool releaseDeviceByFd(int fd);
     Q_INVOKABLE void releaseAllDevices();
     Q_INVOKABLE bool pauseDeviceComplete(quint32 major, quint32 minor);
+    Q_INVOKABLE bool switchToVt(int vt);
 
     // 5. Consultas de estado
     [[nodiscard]] QString sessionPath() const noexcept { return m_sessionPath; }

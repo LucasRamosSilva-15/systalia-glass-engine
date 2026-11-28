@@ -14,6 +14,7 @@ extern "C" {
 #define static
 #include <wlr/backend/headless.h>
 #include <wlr/backend/multi.h>
+#include <wlr/interfaces/wlr_keyboard.h>
 #undef static
 }
 
@@ -31,6 +32,7 @@ private slots:
     void internalWindowsFlowMenuAndResizeHandles();
     void valoV2TokensSvgAssetsAndIdleTimers();
     void multiOutputHotplugAndPrimaryPromotion();
+    void virtualInputDeviceRoutingToSeat();
 
 private:
     WaylibTestSession m_session;
@@ -423,6 +425,45 @@ void tst_WaylibShellIntegration::multiOutputHotplugAndPrimaryPromotion() {
 
     QVERIFY(outputAdapter->requestOutputResize(1280, 760));
     QTRY_COMPARE(outputAdapter->primaryOutputSize(), QSize(1280, 760));
+}
+
+void tst_WaylibShellIntegration::virtualInputDeviceRoutingToSeat() {
+    WaylibCompositorAdapter &adapter = *m_session.adapter();
+    QVERIFY(adapter.backend() != nullptr && adapter.backend()->handle() != nullptr);
+    QVERIFY(adapter.seat() != nullptr);
+
+    wlr_backend *headlessBackend = nullptr;
+    if (wlr_backend_is_multi(adapter.backend()->handle())) {
+        wlr_multi_for_each_backend(
+            adapter.backend()->handle(),
+            [](wlr_backend *sub, void *data) {
+                if (wlr_backend_is_headless(sub)) {
+                    *static_cast<wlr_backend **>(data) = sub;
+                }
+            },
+            &headlessBackend);
+    } else if (wlr_backend_is_headless(adapter.backend()->handle())) {
+        headlessBackend = adapter.backend()->handle();
+    }
+    QVERIFY(headlessBackend != nullptr);
+
+    const int initialCount = adapter.attachedInputDeviceCount();
+    QSignalSpy inputSpy(&adapter, &WaylibCompositorAdapter::inputDevicesChanged);
+
+    static const wlr_keyboard_impl kbdImpl {
+        .name = "systalia-virtual-kbd",
+        .led_update = nullptr,
+    };
+    wlr_keyboard kbd {};
+    wlr_keyboard_init(&kbd, &kbdImpl, "systalia-virtual-kbd");
+
+    wl_signal_emit_mutable(&headlessBackend->events.new_input, &kbd.base);
+    QTRY_COMPARE(adapter.attachedInputDeviceCount(), initialCount + 1);
+    QVERIFY(inputSpy.count() >= 1);
+    QVERIFY(adapter.seat()->keyboard() != nullptr);
+
+    wlr_keyboard_finish(&kbd);
+    QTRY_COMPARE(adapter.attachedInputDeviceCount(), initialCount);
 }
 
 int main(int argc, char *argv[]) {

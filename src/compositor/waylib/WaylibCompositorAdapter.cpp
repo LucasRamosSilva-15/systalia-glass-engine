@@ -31,6 +31,7 @@ extern "C" {
 #define static
 #include <wlr/backend/drm.h>
 #include <wlr/backend/headless.h>
+#include <wlr/backend/libinput.h>
 #include <wlr/backend/multi.h>
 #include <wlr/backend/session.h>
 #include <wlr/backend/wayland.h>
@@ -38,9 +39,11 @@ extern "C" {
 #undef static
 }
 
+#include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
 #include <QFileInfo>
+#include <QKeyEvent>
 #include <QJSEngine>
 #include <QQmlEngine>
 #include <QStandardPaths>
@@ -48,6 +51,58 @@ extern "C" {
 WAYLIB_SERVER_USE_NAMESPACE
 
 namespace Systalia::Compositor::WaylibBackend {
+
+namespace {
+
+class SessionEmergencyEventFilter final : public WSeatEventFilter {
+public:
+    explicit SessionEmergencyEventFilter(WaylibCompositorAdapter *adapter,
+                                         LogindSessionService *logind = nullptr)
+        : WSeatEventFilter(adapter)
+        , m_adapter(adapter)
+        , m_logind(logind) {}
+
+    void setLogindService(LogindSessionService *logind) { m_logind = logind; }
+
+protected:
+    bool beforeHandleEvent(WSeat *, WSurface *, QObject *, QObject *, QInputEvent *event) override {
+        return handleKeyEvent(event);
+    }
+
+    bool beforeDisposeEvent(WSeat *, QWindow *, QInputEvent *event) override {
+        return handleKeyEvent(event);
+    }
+
+private:
+    bool handleKeyEvent(QInputEvent *event) {
+        if (!event || event->type() != QEvent::KeyPress) {
+            return false;
+        }
+        const auto *ke = static_cast<const QKeyEvent *>(event);
+        int targetVt = 0;
+        bool requestQuit = false;
+        if (!WaylibCompositorAdapter::evaluateSessionEmergencyShortcut(
+                ke->modifiers(), static_cast<quint32>(ke->key()), &targetVt, &requestQuit)) {
+            return false;
+        }
+        if (requestQuit) {
+            qWarning() << "[SGE-WAYLIB] Atalho de emergência Ctrl+Alt+Backspace acionado; encerrando compositor.";
+            QCoreApplication::quit();
+            return true;
+        }
+        if (targetVt > 0 && m_logind) {
+            qInfo() << "[SGE-WAYLIB] Atalho de emergência Ctrl+Alt+F" << targetVt << "acionado.";
+            m_logind->switchToVt(targetVt);
+            return true;
+        }
+        return false;
+    }
+
+    QPointer<WaylibCompositorAdapter> m_adapter;
+    QPointer<LogindSessionService> m_logind;
+};
+
+} // namespace
 
 void WaylibCompositorAdapter::registerQmlTypes() {
     static bool registered = false;
@@ -101,6 +156,7 @@ WaylibCompositorAdapter::WaylibCompositorAdapter(QObject *parent)
       m_surfaceAdapter(new WaylibSurfaceAdapter(this)),
       m_cursor(new WCursor(this)) {
     m_seat = m_server->attach<WSeat>();
+    m_seat->setEventFilter(new SessionEmergencyEventFilter(this));
     m_cursor->setCursor(QCursor(Qt::ArrowCursor));
     m_cursor->setVisible(true);
     m_seat->setCursor(m_cursor);
@@ -184,6 +240,36 @@ bool WaylibCompositorAdapter::evaluateDrmPreconditions(
     return true;
 }
 
+bool WaylibCompositorAdapter::evaluateSessionEmergencyShortcut(
+    Qt::KeyboardModifiers modifiers,
+    quint32 key,
+    int *targetVtOut,
+    bool *requestQuitOut) noexcept {
+    if (targetVtOut) {
+        *targetVtOut = 0;
+    }
+    if (requestQuitOut) {
+        *requestQuitOut = false;
+    }
+    const bool ctrlAlt = (modifiers & Qt::ControlModifier) && (modifiers & Qt::AltModifier);
+    if (!ctrlAlt) {
+        return false;
+    }
+    if (key == Qt::Key_Backspace) {
+        if (requestQuitOut) {
+            *requestQuitOut = true;
+        }
+        return true;
+    }
+    if (key >= Qt::Key_F1 && key <= Qt::Key_F12) {
+        if (targetVtOut) {
+            *targetVtOut = static_cast<int>(key - Qt::Key_F1) + 1;
+        }
+        return true;
+    }
+    return false;
+}
+
 void WaylibCompositorAdapter::setRequestedBackendMode(BackendMode mode) {
     if (m_requestedBackendMode == mode) {
         return;
@@ -194,6 +280,11 @@ void WaylibCompositorAdapter::setRequestedBackendMode(BackendMode mode) {
 
 void WaylibCompositorAdapter::attachLogindSessionService(LogindSessionService *logind) {
     m_logindService = logind;
+    if (m_seat) {
+        if (auto *filter = dynamic_cast<SessionEmergencyEventFilter *>(m_seat->eventFilter())) {
+            filter->setLogindService(logind);
+        }
+    }
 }
 
 InputDeviceManager *WaylibCompositorAdapter::inputDeviceManager() const noexcept {
@@ -298,8 +389,33 @@ bool WaylibCompositorAdapter::initialize(WOutputRenderWindow *window,
         } else if (effectiveMode == BackendMode::NestedWayland) {
             explicitChildBackend = wlr_wl_backend_create(eventLoop, nullptr);
         } else {
-            // DrmKms aprovado em TTY bare-metal: sessão controlada via LogindSessionService
-            qInfo() << "[SGE-WAYLIB] Modo DrmKms autorizado por LogindSessionService.";
+            // DrmKms aprovado em TTY bare-metal: cria sessão libseat + backend DRM + backend libinput explícitos
+            wlr_session *session = wlr_session_create(eventLoop);
+            if (!session) {
+                m_lastError = QStringLiteral("wlr_session_create() falhou ao adquirir sessão libseat.");
+                shutdown();
+                return false;
+            }
+            const QString drmPath = InputDeviceManager::discoverPrimaryDrmDevice();
+            wlr_device *drmDev = drmPath.isEmpty() ? nullptr
+                                                   : wlr_session_open_file(session, drmPath.toUtf8().constData());
+            wlr_backend *drmBackend = drmDev ? wlr_drm_backend_create(session, drmDev, nullptr) : nullptr;
+            wlr_backend *libinputBackend = wlr_libinput_backend_create(session);
+            if (!drmBackend || !wlr_multi_backend_add(m_backend->handle(), drmBackend)) {
+                if (drmBackend) {
+                    wlr_backend_destroy(drmBackend);
+                }
+                if (libinputBackend) {
+                    wlr_backend_destroy(libinputBackend);
+                }
+                m_lastError = QStringLiteral("Falha ao criar backend DRM explícito em modo bare-metal.");
+                shutdown();
+                return false;
+            }
+            if (libinputBackend && !wlr_multi_backend_add(m_backend->handle(), libinputBackend)) {
+                wlr_backend_destroy(libinputBackend);
+            }
+            explicitChildBackend = drmBackend;
         }
         if ((effectiveMode == BackendMode::Headless || effectiveMode == BackendMode::NestedWayland)
             && (!explicitChildBackend || !wlr_multi_backend_add(m_backend->handle(), explicitChildBackend))) {
@@ -479,7 +595,10 @@ void WaylibCompositorAdapter::shutdown() {
         m_activeBackendKind.clear();
         Q_EMIT backendModeChanged();
     }
-    m_attachedInputDevices.clear();
+    if (!m_attachedInputDevices.isEmpty()) {
+        m_attachedInputDevices.clear();
+        Q_EMIT inputDevicesChanged();
+    }
 
     if (m_server && m_server->isRunning()) {
         m_server->stop();
@@ -501,18 +620,25 @@ void WaylibCompositorAdapter::shutdown() {
 }
 
 void WaylibCompositorAdapter::onInputAdded(WInputDevice *device) {
-    if (m_seat && device && !m_seat->deviceList().contains(device)) {
+    if (!m_seat || !device) {
+        return;
+    }
+    if (!m_seat->deviceList().contains(device)) {
         m_seat->attachInputDevice(device);
-        if (!m_attachedInputDevices.contains(device)) {
-            m_attachedInputDevices.append(QPointer<WInputDevice>(device));
-        }
-        if (m_inputManager && m_outputAdapter && m_outputAdapter->primaryOutputSize().isValid()) {
-            m_inputManager->setKmsDisplayBounds(QRect(QPoint(0, 0), m_outputAdapter->primaryOutputSize()));
-        }
-        if (device->type() == WInputDevice::Type::Pointer) {
-            if (WOutput *primary = m_outputAdapter->primaryOutput()) {
-                bindCursorToOutput(primary);
-            }
+    }
+    if (device->type() == WInputDevice::Type::Keyboard && !m_seat->keyboard()) {
+        m_seat->setKeyboard(device);
+    }
+    if (!m_attachedInputDevices.contains(device)) {
+        m_attachedInputDevices.append(QPointer<WInputDevice>(device));
+        Q_EMIT inputDevicesChanged();
+    }
+    if (m_inputManager && m_outputAdapter && m_outputAdapter->primaryOutputSize().isValid()) {
+        m_inputManager->setKmsDisplayBounds(QRect(QPoint(0, 0), m_outputAdapter->primaryOutputSize()));
+    }
+    if (device->type() == WInputDevice::Type::Pointer) {
+        if (WOutput *primary = m_outputAdapter->primaryOutput()) {
+            bindCursorToOutput(primary);
         }
     }
 }
@@ -536,8 +662,8 @@ void WaylibCompositorAdapter::bindCursorToOutput(WOutput *output) {
 }
 
 void WaylibCompositorAdapter::onInputRemoved(WInputDevice *device) {
-    if (device) {
-        m_attachedInputDevices.removeAll(device);
+    if (device && m_attachedInputDevices.removeAll(device) > 0) {
+        Q_EMIT inputDevicesChanged();
     }
     if (m_seat && device) {
         m_seat->detachInputDevice(device);

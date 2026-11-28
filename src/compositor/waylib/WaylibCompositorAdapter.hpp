@@ -55,6 +55,7 @@ class WaylibCompositorAdapter final : public QObject {
     Q_PROPERTY(QString xwaylandDisplayName READ xwaylandDisplayName NOTIFY xwaylandDisplayNameChanged)
     Q_PROPERTY(BackendMode requestedBackendMode READ requestedBackendMode WRITE setRequestedBackendMode NOTIFY backendModeChanged)
     Q_PROPERTY(QString activeBackendKind READ activeBackendKind NOTIFY backendModeChanged)
+    Q_PROPERTY(int attachedInputDeviceCount READ attachedInputDeviceCount NOTIFY inputDevicesChanged)
 
 public:
     enum class BackendMode {
@@ -91,6 +92,11 @@ public:
     [[nodiscard]] static bool evaluateDrmPreconditions(
         const DrmSessionSnapshot &snapshot,
         QString *reasonOut = nullptr);
+    [[nodiscard]] static bool evaluateSessionEmergencyShortcut(
+        Qt::KeyboardModifiers modifiers,
+        quint32 key,
+        int *targetVtOut = nullptr,
+        bool *requestQuitOut = nullptr) noexcept;
 
     explicit WaylibCompositorAdapter(QObject *parent = nullptr);
     ~WaylibCompositorAdapter() override;
@@ -141,6 +147,7 @@ Q_SIGNALS:
     void xwaylandEnabledChanged();
     void xwaylandDisplayNameChanged();
     void backendModeChanged();
+    void inputDevicesChanged();
 
 private:
     void onInputAdded(WAYLIB_SERVER_NAMESPACE::WInputDevice *device);

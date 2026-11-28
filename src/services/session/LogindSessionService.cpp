@@ -649,3 +649,25 @@ void LogindSessionService::setGpuSubmissionSuspended(bool suspended) {
     emit gpuSubmissionSuspendedChanged(m_gpuSubmissionSuspended);
 }
 
+bool LogindSessionService::switchToVt(int vt) {
+    if (vt <= 0 || vt > 63) {
+        return false;
+    }
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        QString::fromLatin1(kLogindService),
+        QStringLiteral("/org/freedesktop/login1/seat/auto"),
+        QStringLiteral("org.freedesktop.login1.Seat"),
+        QStringLiteral("SwitchTo"));
+    msg << QVariant::fromValue<uint>(static_cast<uint>(vt));
+    m_outboundMessages.append(msg);
+    if (m_customCallHandler) {
+        const QDBusMessage reply = m_customCallHandler(msg);
+        return reply.type() != QDBusMessage::ErrorMessage;
+    }
+    if (!m_hasBusConnection) {
+        return false;
+    }
+    const QDBusMessage reply = m_connection.call(msg, QDBus::Block, 2000);
+    return reply.type() != QDBusMessage::ErrorMessage;
+}
+
