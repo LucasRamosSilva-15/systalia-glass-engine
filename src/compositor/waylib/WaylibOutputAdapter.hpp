@@ -10,6 +10,7 @@
 #include <QPointer>
 #include <QSize>
 #include <QString>
+#include <QVariantList>
 
 #include <wayland-server-core.h>
 
@@ -30,10 +31,10 @@ class WaylibOutputAdapter final : public QObject {
     Q_OBJECT
     Q_PROPERTY(WAYLIB_SERVER_NAMESPACE::WQmlCreator *outputCreator READ outputCreator CONSTANT)
     Q_PROPERTY(WAYLIB_SERVER_NAMESPACE::WQuickOutputLayout *outputLayout READ outputLayout CONSTANT)
-    Q_PROPERTY(int outputCount READ outputCount NOTIFY outputCountChanged)
+    Q_PROPERTY(int outputCount READ outputCount NOTIFY outputsChanged)
     Q_PROPERTY(QSize primaryOutputSize READ primaryOutputSize NOTIFY primaryOutputSizeChanged)
     Q_PROPERTY(qreal primaryOutputScale READ primaryOutputScale NOTIFY primaryOutputScaleChanged)
-    Q_PROPERTY(WAYLIB_SERVER_NAMESPACE::WOutput *primaryOutput READ primaryOutput NOTIFY outputCountChanged)
+    Q_PROPERTY(WAYLIB_SERVER_NAMESPACE::WOutput *primaryOutput READ primaryOutput NOTIFY primaryOutputChanged)
 
 public:
     explicit WaylibOutputAdapter(WAYLIB_SERVER_NAMESPACE::WServer *server, QObject *parent = nullptr);
@@ -64,12 +65,15 @@ public:
 
     Q_INVOKABLE qreal outputScale(WAYLIB_SERVER_NAMESPACE::WOutput *output) const;
     Q_INVOKABLE bool requestOutputResize(int width, int height);
+    Q_INVOKABLE QVariantList outputsSnapshot() const;
 
 Q_SIGNALS:
     void outputAdded(const QString &name, const QSize &size);
     void outputReady(WAYLIB_SERVER_NAMESPACE::WOutput *output);
     void outputRemoved(const QString &name);
     void outputCountChanged();
+    void outputsChanged();
+    void primaryOutputChanged();
     void primaryOutputSizeChanged(const QSize &size);
     void primaryOutputScaleChanged(qreal scale);
 

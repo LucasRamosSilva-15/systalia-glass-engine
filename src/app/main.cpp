@@ -1,6 +1,8 @@
 #include "compositor/waylib/WaylibCompositorAdapter.hpp"
 #include "services/applications/AppRegistryService.hpp"
 #include "services/applications/ProcessLauncherService.hpp"
+#include "services/input/InputDeviceManager.hpp"
+#include "services/session/LogindSessionService.hpp"
 
 #include <woutputrenderwindow.h>
 #include <wserver.h>
@@ -70,11 +72,19 @@ int main(int argc, char *argv[]) {
                                  QStringLiteral("name"));
     QCommandLineOption optHeadless(QStringLiteral("headless"),
                                    QStringLiteral("Força backend wlroots headless (sem janela nested)."));
+    QCommandLineOption optDrm(QStringLiteral("drm"),
+                              QStringLiteral("Força backend DRM/KMS bare-metal com LogindSessionService."));
+    QCommandLineOption optBackend(QStringLiteral("backend"),
+                                  QStringLiteral("Backend WBackend: auto, nested, headless ou drm."),
+                                  QStringLiteral("mode"),
+                                  QStringLiteral("auto"));
     QCommandLineOption optAutoQuit(QStringLiteral("auto-quit-ms"),
                                    QStringLiteral("Encerra automaticamente após N milissegundos."),
                                    QStringLiteral("ms"));
     parser.addOption(optSocket);
     parser.addOption(optHeadless);
+    parser.addOption(optDrm);
+    parser.addOption(optBackend);
     parser.addOption(optAutoQuit);
     parser.process(app);
 
@@ -109,14 +119,50 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    const auto mode = parser.isSet(optHeadless)
-                          ? Systalia::Compositor::WaylibBackend::WaylibCompositorAdapter::BackendMode::Headless
-                          : Systalia::Compositor::WaylibBackend::WaylibCompositorAdapter::BackendMode::NestedWayland;
+    using BackendMode = Systalia::Compositor::WaylibBackend::WaylibCompositorAdapter::BackendMode;
+    BackendMode mode = BackendMode::Auto;
+    if (parser.isSet(optHeadless)) {
+        mode = BackendMode::Headless;
+    } else if (parser.isSet(optDrm)) {
+        mode = BackendMode::DrmKms;
+    } else if (parser.isSet(optBackend)) {
+        const QString val = parser.value(optBackend).trimmed().toLower();
+        if (val == QStringLiteral("headless")) {
+            mode = BackendMode::Headless;
+        } else if (val == QStringLiteral("nested")) {
+            mode = BackendMode::NestedWayland;
+        } else if (val == QStringLiteral("drm")) {
+            mode = BackendMode::DrmKms;
+        } else if (val == QStringLiteral("auto")) {
+            mode = BackendMode::Auto;
+        } else {
+            std::cerr << "[FAIL] Valor inválido para --backend: " << val.toStdString()
+                      << " (use auto|nested|headless|drm)\n";
+            delete rootObj;
+            return 1;
+        }
+    }
+
+    const BackendMode effectiveMode =
+        Systalia::Compositor::WaylibBackend::WaylibCompositorAdapter::resolveEffectiveBackendMode(
+            mode, qgetenv("WAYLAND_DISPLAY"), qgetenv("DISPLAY"));
+
+    if (effectiveMode == BackendMode::DrmKms) {
+        auto *logind = LogindSessionService::instance();
+        if (!logind) {
+            logind = new LogindSessionService(&app);
+        }
+        adapter.attachLogindSessionService(logind);
+    }
+
+    if (auto *inputMgr = InputDeviceManager::instance() ? InputDeviceManager::instance()
+                                                        : new InputDeviceManager(&app)) {
+        adapter.attachInputDeviceManager(inputMgr);
+    }
+
     if (auto *launcher = engine.singletonInstance<ProcessLauncherService *>(
             QStringLiteral("Systalia.System"), QStringLiteral("ProcessLauncher"))) {
-        adapter.bindProcessLauncher(
-            launcher,
-            mode == Systalia::Compositor::WaylibBackend::WaylibCompositorAdapter::BackendMode::NestedWayland);
+        adapter.bindProcessLauncher(launcher, effectiveMode == BackendMode::NestedWayland);
     }
     if (!adapter.initialize(renderWindow, &engine, mode, parser.value(optSocket))) {
         std::cerr << "[FAIL] WaylibCompositorAdapter::initialize: "

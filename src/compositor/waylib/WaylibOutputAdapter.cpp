@@ -11,6 +11,7 @@
 
 #include <QDebug>
 #include <QQmlEngine>
+#include <QVariantMap>
 #include <QtMath>
 
 WAYLIB_SERVER_USE_NAMESPACE
@@ -76,7 +77,9 @@ void WaylibOutputAdapter::reset() {
     }
     if (!m_outputs.isEmpty()) {
         m_outputs.clear();
+        Q_EMIT primaryOutputChanged();
         Q_EMIT outputCountChanged();
+        Q_EMIT outputsChanged();
     }
     if (m_primaryOutputSize.isValid()) {
         m_primaryOutputSize = QSize();
@@ -93,6 +96,28 @@ qreal WaylibOutputAdapter::outputScale(WOutput *output) const {
         return 1.0;
     }
     return output->scale();
+}
+
+QVariantList WaylibOutputAdapter::outputsSnapshot() const {
+    QVariantList list;
+    WOutput *primary = primaryOutput();
+    for (const QPointer<WOutput> &out : m_outputs) {
+        if (!out) {
+            continue;
+        }
+        const QSize sz = out->effectiveSize();
+        const QPoint pos = out->position();
+        QVariantMap item;
+        item.insert(QStringLiteral("name"), out->name());
+        item.insert(QStringLiteral("width"), sz.width());
+        item.insert(QStringLiteral("height"), sz.height());
+        item.insert(QStringLiteral("scale"), outputScale(out.data()));
+        item.insert(QStringLiteral("x"), pos.x());
+        item.insert(QStringLiteral("y"), pos.y());
+        item.insert(QStringLiteral("primary"), out.data() == primary);
+        list.append(item);
+    }
+    return list;
 }
 
 bool WaylibOutputAdapter::requestOutputResize(int width, int height) {
@@ -117,6 +142,7 @@ void WaylibOutputAdapter::onOutputAdded(WOutput *output, QQmlEngine *qmlEngine) 
     if (!output || !qmlEngine || m_outputs.contains(output)) {
         return;
     }
+    const bool wasEmpty = m_outputs.isEmpty();
     m_outputs.append(QPointer<WOutput>(output));
 
     installRequestStateListener(output);
@@ -134,14 +160,19 @@ void WaylibOutputAdapter::onOutputAdded(WOutput *output, QQmlEngine *qmlEngine) 
     m_outputCreator->add(output, initProps);
 
     syncPrimaryOutputSize();
+    if (wasEmpty) {
+        Q_EMIT primaryOutputChanged();
+    }
     Q_EMIT outputAdded(output->name(), output->size());
     Q_EMIT outputCountChanged();
+    Q_EMIT outputsChanged();
 }
 
 void WaylibOutputAdapter::onOutputRemoved(WOutput *output) {
     if (!output) {
         return;
     }
+    const bool wasPrimary = (output == primaryOutput());
     removeRequestStateListener(output);
     output->disconnect(this);
     if (!m_outputs.removeOne(output)) {
@@ -150,8 +181,15 @@ void WaylibOutputAdapter::onOutputRemoved(WOutput *output) {
     const QString name = output->name();
     m_outputCreator->removeByOwner(output);
     syncPrimaryOutputSize();
+    if (wasPrimary) {
+        Q_EMIT primaryOutputChanged();
+        if (WOutput *newPrimary = primaryOutput()) {
+            Q_EMIT outputReady(newPrimary);
+        }
+    }
     Q_EMIT outputRemoved(name);
     Q_EMIT outputCountChanged();
+    Q_EMIT outputsChanged();
 }
 
 void WaylibOutputAdapter::onViewportInitialized(WOutputViewport *viewport) {
@@ -173,8 +211,14 @@ void WaylibOutputAdapter::onViewportInitialized(WOutputViewport *viewport) {
             if (auto *mode = wlr_output_preferred_mode(wlrOut)) {
                 wlr_output_state_set_mode(&newState, mode);
             } else {
-                const int targetW = (m_window && m_window->width() > 0) ? qRound(m_window->width()) : 1280;
-                const int targetH = (m_window && m_window->height() > 0) ? qRound(m_window->height()) : 760;
+                const bool isPrimaryWithWindow = (output == primaryOutput() && m_window
+                                                  && m_window->width() > 0 && m_window->height() > 0);
+                const int targetW = isPrimaryWithWindow
+                                        ? qRound(m_window->width())
+                                        : ((wlrOut->width > 0) ? wlrOut->width : 1280);
+                const int targetH = isPrimaryWithWindow
+                                        ? qRound(m_window->height())
+                                        : ((wlrOut->height > 0) ? wlrOut->height : 760);
                 wlr_output_state_set_custom_mode(&newState, targetW, targetH, 0);
             }
         }

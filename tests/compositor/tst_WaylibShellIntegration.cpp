@@ -10,6 +10,15 @@
 #include <wseat.h>
 #include <wxdgdecorationmanager.h>
 
+extern "C" {
+#define static
+#include <wlr/backend/headless.h>
+#include <wlr/backend/multi.h>
+#undef static
+}
+
+#include <QSignalSpy>
+
 using namespace Systalia::Tests;
 
 class tst_WaylibShellIntegration final : public QObject {
@@ -21,6 +30,7 @@ private slots:
     void shellChromeLayersAndBackdropSeparation();
     void internalWindowsFlowMenuAndResizeHandles();
     void valoV2TokensSvgAssetsAndIdleTimers();
+    void multiOutputHotplugAndPrimaryPromotion();
 
 private:
     WaylibTestSession m_session;
@@ -337,6 +347,73 @@ void tst_WaylibShellIntegration::valoV2TokensSvgAssetsAndIdleTimers() {
     QCOMPARE(pairGrab->property("textureSize").toSize(),
              QSize(qRound(internalBackdrop->width() * 1.5), qRound(internalBackdrop->height() * 1.5)));
     internalBackdrop->setProperty("devicePixelRatio", origDpr);
+}
+
+void tst_WaylibShellIntegration::multiOutputHotplugAndPrimaryPromotion() {
+    WaylibCompositorAdapter &adapter = *m_session.adapter();
+    WaylibOutputAdapter *outputAdapter = adapter.outputAdapter();
+    QVERIFY(outputAdapter != nullptr);
+    QCOMPARE(adapter.activeBackendKind(), QStringLiteral("headless"));
+    QCOMPARE(outputAdapter->outputCount(), 1);
+
+    const QVariantList initialSnap = outputAdapter->outputsSnapshot();
+    QCOMPARE(initialSnap.size(), 1);
+    const QVariantMap firstMap = initialSnap.first().toMap();
+    QVERIFY(!firstMap.value(QStringLiteral("name")).toString().isEmpty());
+    QVERIFY(firstMap.value(QStringLiteral("width")).toInt() > 0);
+    QVERIFY(firstMap.value(QStringLiteral("height")).toInt() > 0);
+    QVERIFY(firstMap.value(QStringLiteral("scale")).toReal() > 0.0);
+    QCOMPARE(firstMap.value(QStringLiteral("primary")).toBool(), true);
+
+    WOutput *firstPrimary = outputAdapter->primaryOutput();
+    QVERIFY(firstPrimary != nullptr && firstPrimary->handle() != nullptr);
+
+    QSignalSpy outputsChangedSpy(outputAdapter, &WaylibOutputAdapter::outputsChanged);
+    QSignalSpy primaryChangedSpy(outputAdapter, &WaylibOutputAdapter::primaryOutputChanged);
+
+    // Hotplug: localiza o child backend headless dentro do wlr_multi_backend e adiciona 2ª saída (1024x600)
+    wlr_backend *headlessBackend = nullptr;
+    if (wlr_backend_is_multi(adapter.backend()->handle())) {
+        wlr_multi_for_each_backend(
+            adapter.backend()->handle(),
+            [](wlr_backend *sub, void *data) {
+                if (wlr_backend_is_headless(sub)) {
+                    *static_cast<wlr_backend **>(data) = sub;
+                }
+            },
+            &headlessBackend);
+    } else if (wlr_backend_is_headless(adapter.backend()->handle())) {
+        headlessBackend = adapter.backend()->handle();
+    }
+    QVERIFY(headlessBackend != nullptr);
+    wlr_output *secondWlrOut = wlr_headless_add_output(headlessBackend, 1024, 600);
+    QVERIFY(secondWlrOut != nullptr);
+    QTRY_COMPARE(outputAdapter->outputCount(), 2);
+    QVERIFY(outputsChangedSpy.count() >= 1);
+
+    const QVariantList twoSnap = outputAdapter->outputsSnapshot();
+    QCOMPARE(twoSnap.size(), 2);
+    QCOMPARE(twoSnap.at(0).toMap().value(QStringLiteral("primary")).toBool(), true);
+    QCOMPARE(twoSnap.at(1).toMap().value(QStringLiteral("primary")).toBool(), false);
+    QCOMPARE(twoSnap.at(1).toMap().value(QStringLiteral("width")).toInt(), 1024);
+    QCOMPARE(twoSnap.at(1).toMap().value(QStringLiteral("height")).toInt(), 600);
+
+    // Desconecta a saída primária atual -> promoção automática da segunda saída
+    wlr_output_destroy(firstPrimary->handle());
+    QTRY_COMPARE(outputAdapter->outputCount(), 1);
+    QVERIFY(primaryChangedSpy.count() >= 1);
+    QVERIFY(outputAdapter->primaryOutput() != nullptr);
+    QVERIFY(outputAdapter->primaryOutput() != firstPrimary);
+    QTRY_COMPARE(outputAdapter->primaryOutputSize(), QSize(1024, 600));
+
+    const QVariantList promotedSnap = outputAdapter->outputsSnapshot();
+    QCOMPARE(promotedSnap.size(), 1);
+    QCOMPARE(promotedSnap.first().toMap().value(QStringLiteral("primary")).toBool(), true);
+    QCOMPARE(promotedSnap.first().toMap().value(QStringLiteral("width")).toInt(), 1024);
+    QCOMPARE(promotedSnap.first().toMap().value(QStringLiteral("height")).toInt(), 600);
+
+    QVERIFY(outputAdapter->requestOutputResize(1280, 760));
+    QTRY_COMPARE(outputAdapter->primaryOutputSize(), QSize(1280, 760));
 }
 
 int main(int argc, char *argv[]) {

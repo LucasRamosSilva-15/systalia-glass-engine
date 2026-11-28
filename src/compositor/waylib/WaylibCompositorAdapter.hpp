@@ -33,6 +33,8 @@ struct wlr_compositor;
 struct wlr_renderer;
 
 class QQmlEngine;
+class InputDeviceManager;
+class LogindSessionService;
 class ProcessLauncherService;
 
 namespace Systalia::Compositor::WaylibBackend {
@@ -51,17 +53,36 @@ class WaylibCompositorAdapter final : public QObject {
     Q_PROPERTY(QString hoveredCursorKey READ hoveredCursorKey WRITE setHoveredCursorKey NOTIFY hoveredCursorKeyChanged)
     Q_PROPERTY(bool xwaylandEnabled READ xwaylandEnabled NOTIFY xwaylandEnabledChanged)
     Q_PROPERTY(QString xwaylandDisplayName READ xwaylandDisplayName NOTIFY xwaylandDisplayNameChanged)
+    Q_PROPERTY(BackendMode requestedBackendMode READ requestedBackendMode WRITE setRequestedBackendMode NOTIFY backendModeChanged)
+    Q_PROPERTY(QString activeBackendKind READ activeBackendKind NOTIFY backendModeChanged)
 
 public:
     enum class BackendMode {
+        Auto,
         NestedWayland,
-        Headless
+        Headless,
+        DrmKms
     };
     Q_ENUM(BackendMode)
+
+    struct DrmPreconditionResult {
+        bool allowed = false;
+        QString reason;
+    };
 
     static void registerQmlTypes();
     static QString cursorShapeKeyForQtShape(Qt::CursorShape shape);
     static QString cursorShapeKeyForWaylibShape(WAYLIB_SERVER_NAMESPACE::WGlobal::CursorShape shape);
+    [[nodiscard]] static BackendMode resolveEffectiveBackendMode(
+        BackendMode requested,
+        const QByteArray &waylandDisplay,
+        const QByteArray &x11Display) noexcept;
+    [[nodiscard]] static DrmPreconditionResult evaluateDrmPreconditions(
+        const QByteArray &waylandDisplay,
+        const QByteArray &x11Display,
+        bool hasActiveGraphicalSession,
+        bool logindSessionActive,
+        bool logindHasControl);
 
     explicit WaylibCompositorAdapter(QObject *parent = nullptr);
     ~WaylibCompositorAdapter() override;
@@ -85,6 +106,13 @@ public:
     [[nodiscard]] WAYLIB_SERVER_NAMESPACE::WXWayland *xwayland() const noexcept { return m_xwayland.data(); }
     [[nodiscard]] bool xwaylandEnabled() const noexcept { return m_xwaylandEnabled; }
     [[nodiscard]] QString xwaylandDisplayName() const noexcept { return m_xwaylandDisplayName; }
+    [[nodiscard]] BackendMode requestedBackendMode() const noexcept { return m_requestedBackendMode; }
+    void setRequestedBackendMode(BackendMode mode);
+    [[nodiscard]] QString activeBackendKind() const noexcept { return m_activeBackendKind; }
+    void attachLogindSessionService(LogindSessionService *logind);
+    void attachInputDeviceManager(InputDeviceManager *inputManager);
+    [[nodiscard]] InputDeviceManager *inputDeviceManager() const noexcept;
+    [[nodiscard]] int attachedInputDeviceCount() const noexcept { return m_attachedInputDevices.size(); }
     void bindProcessLauncher(ProcessLauncherService *launcher, bool isolatedNestedSession);
     [[nodiscard]] WAYLIB_SERVER_NAMESPACE::WServer *server() const noexcept { return m_server.data(); }
     [[nodiscard]] WAYLIB_SERVER_NAMESPACE::WBackend *backend() const noexcept { return m_backend.data(); }
@@ -104,6 +132,7 @@ Q_SIGNALS:
     void hoveredCursorKeyChanged();
     void xwaylandEnabledChanged();
     void xwaylandDisplayNameChanged();
+    void backendModeChanged();
 
 private:
     void onInputAdded(WAYLIB_SERVER_NAMESPACE::WInputDevice *device);
@@ -122,6 +151,9 @@ private:
     QPointer<WAYLIB_SERVER_NAMESPACE::WXdgDecorationManager> m_xdgDecorationManager;
     QPointer<WAYLIB_SERVER_NAMESPACE::WXWayland> m_xwayland;
     QPointer<WAYLIB_SERVER_NAMESPACE::WSocket> m_socket;
+    QPointer<LogindSessionService> m_logindService;
+    QPointer<InputDeviceManager> m_inputManager;
+    QList<QPointer<WAYLIB_SERVER_NAMESPACE::WInputDevice>> m_attachedInputDevices;
 
     wlr_renderer *m_renderer = nullptr;
     wlr_allocator *m_allocator = nullptr;
@@ -129,6 +161,8 @@ private:
 
     bool m_running = false;
     bool m_xwaylandEnabled = false;
+    BackendMode m_requestedBackendMode = BackendMode::Auto;
+    QString m_activeBackendKind;
     QString m_socketName;
     QString m_xwaylandDisplayName;
     QString m_lastError;

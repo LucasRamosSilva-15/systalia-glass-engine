@@ -4,6 +4,8 @@
 #include "compositor/waylib/WaylibSurfaceAdapter.hpp"
 #include "compositor/waylib/WaylibWindowController.hpp"
 #include "services/applications/ProcessLauncherService.hpp"
+#include "services/input/InputDeviceManager.hpp"
+#include "services/session/LogindSessionService.hpp"
 
 #include <woutputrenderwindow.h>
 #include <wserver.h>
@@ -22,6 +24,7 @@ private slots:
     void windowController8WayResizeAndBounds();
     void cursor11StatesMappingAndPrecedence();
     void internalWindowStateAndProcessLauncherBinding();
+    void backendModeResolutionDrmGuardAndInputManager();
 };
 
 void tst_WaylibCompositorUnit::initializationFailsGracefullyOnInvalidState() {
@@ -163,6 +166,57 @@ void tst_WaylibCompositorUnit::internalWindowStateAndProcessLauncherBinding() {
     }));
     QVERIFY(codeArgs.contains(QStringLiteral("--new-window")));
     QVERIFY(codeArgs.contains(QStringLiteral("--ozone-platform=wayland")));
+}
+
+void tst_WaylibCompositorUnit::backendModeResolutionDrmGuardAndInputManager() {
+    using BM = WaylibCompositorAdapter::BackendMode;
+    QCOMPARE(WaylibCompositorAdapter::resolveEffectiveBackendMode(
+                 BM::Auto, QByteArrayLiteral("wayland-0"), QByteArray()),
+             BM::NestedWayland);
+    QCOMPARE(WaylibCompositorAdapter::resolveEffectiveBackendMode(
+                 BM::Auto, QByteArray(), QByteArrayLiteral(":0")),
+             BM::NestedWayland);
+    QCOMPARE(WaylibCompositorAdapter::resolveEffectiveBackendMode(
+                 BM::Auto, QByteArray(), QByteArray()),
+             BM::DrmKms);
+    QCOMPARE(WaylibCompositorAdapter::resolveEffectiveBackendMode(
+                 BM::Headless, QByteArrayLiteral("wayland-0"), QByteArrayLiteral(":0")),
+             BM::Headless);
+
+    // Trava de segurança DRM/KMS: rejeita sessão gráfica ativa e rejeita logind sem controle
+    const auto blockedGraphical = WaylibCompositorAdapter::evaluateDrmPreconditions(
+        QByteArrayLiteral("wayland-0"), QByteArray(), true, true, true);
+    QVERIFY(!blockedGraphical.allowed);
+    QVERIFY(!blockedGraphical.reason.isEmpty());
+
+    const auto blockedNoControl = WaylibCompositorAdapter::evaluateDrmPreconditions(
+        QByteArray(), QByteArray(), false, true, false);
+    QVERIFY(!blockedNoControl.allowed);
+    QVERIFY(!blockedNoControl.reason.isEmpty());
+
+    const auto allowedTty = WaylibCompositorAdapter::evaluateDrmPreconditions(
+        QByteArray(), QByteArray(), false, true, true);
+    QVERIFY(allowedTty.allowed);
+    QVERIFY(allowedTty.reason.isEmpty());
+
+    // Tentativa de initialize(..., DrmKms) em ambiente de teste sem controle DRM falha com segurança
+    WaylibCompositorAdapter adapter;
+    QQmlEngine dummyEngine;
+    WOutputRenderWindow dummyWindow;
+    LogindSessionService logind;
+    adapter.attachLogindSessionService(&logind);
+    QVERIFY(!adapter.initialize(&dummyWindow, &dummyEngine, BM::DrmKms));
+    QVERIFY(!adapter.lastError().isEmpty());
+    QVERIFY(!adapter.isRunning());
+
+    // WaylibOutputAdapter inicial e vínculo limpo com InputDeviceManager
+    QCOMPARE(adapter.outputAdapter()->outputCount(), 0);
+    QVERIFY(adapter.outputAdapter()->outputsSnapshot().isEmpty());
+
+    InputDeviceManager inputMgr;
+    adapter.attachInputDeviceManager(&inputMgr);
+    QCOMPARE(adapter.inputDeviceManager(), &inputMgr);
+    QCOMPARE(adapter.attachedInputDeviceCount(), 0);
 }
 
 int main(int argc, char *argv[]) {

@@ -2,7 +2,9 @@
 #include "WaylibWindowController.hpp"
 
 #include "AppRegistryService.hpp"
+#include "InputDeviceManager.hpp"
 #include "LiquidTilingService.hpp"
+#include "LogindSessionService.hpp"
 #include "NotificationServer.hpp"
 #include "ProcessLauncherService.hpp"
 #include "SystemControlService.hpp"
@@ -113,6 +115,66 @@ WaylibCompositorAdapter::~WaylibCompositorAdapter() {
     shutdown();
 }
 
+WaylibCompositorAdapter::BackendMode WaylibCompositorAdapter::resolveEffectiveBackendMode(
+    BackendMode requested,
+    const QByteArray &waylandDisplay,
+    const QByteArray &x11Display) noexcept {
+    if (requested != BackendMode::Auto) {
+        return requested;
+    }
+    if (!waylandDisplay.trimmed().isEmpty() || !x11Display.trimmed().isEmpty()) {
+        return BackendMode::NestedWayland;
+    }
+    return BackendMode::DrmKms;
+}
+
+WaylibCompositorAdapter::DrmPreconditionResult WaylibCompositorAdapter::evaluateDrmPreconditions(
+    const QByteArray &waylandDisplay,
+    const QByteArray &x11Display,
+    bool hasActiveGraphicalSession,
+    bool logindSessionActive,
+    bool logindHasControl) {
+    if (!waylandDisplay.trimmed().isEmpty() || !x11Display.trimmed().isEmpty() || hasActiveGraphicalSession) {
+        return {
+            false,
+            QStringLiteral("Sessão gráfica ativa detectada (WAYLAND_DISPLAY/DISPLAY); execução DRM/KMS bare-metal bloqueada para evitar conflito de DRM master.")
+        };
+    }
+    if (!logindSessionActive || !logindHasControl) {
+        return {
+            false,
+            QStringLiteral("Sessão logind bare-metal inativa ou sem TakeControl; DRM/KMS não autorizado.")
+        };
+    }
+    return {true, QString()};
+}
+
+void WaylibCompositorAdapter::setRequestedBackendMode(BackendMode mode) {
+    if (m_requestedBackendMode == mode) {
+        return;
+    }
+    m_requestedBackendMode = mode;
+    Q_EMIT backendModeChanged();
+}
+
+void WaylibCompositorAdapter::attachLogindSessionService(LogindSessionService *logind) {
+    m_logindService = logind;
+}
+
+InputDeviceManager *WaylibCompositorAdapter::inputDeviceManager() const noexcept {
+    return m_inputManager.data();
+}
+
+void WaylibCompositorAdapter::attachInputDeviceManager(InputDeviceManager *inputManager) {
+    m_inputManager = inputManager;
+    if (m_inputManager) {
+        m_inputManager->attachCompositor(this);
+        if (m_outputAdapter && m_outputAdapter->primaryOutputSize().isValid()) {
+            m_inputManager->setKmsDisplayBounds(QRect(QPoint(0, 0), m_outputAdapter->primaryOutputSize()));
+        }
+    }
+}
+
 bool WaylibCompositorAdapter::initialize(WOutputRenderWindow *window,
                                          QQmlEngine *qmlEngine,
                                          BackendMode mode,
@@ -125,16 +187,35 @@ bool WaylibCompositorAdapter::initialize(WOutputRenderWindow *window,
         return false;
     }
 
-    // Segurança obrigatória (Etapa 03.2.5.1): nunca abrir DRM/KMS físico nem libinput nesta etapa.
-    if (mode == BackendMode::Headless) {
+    setRequestedBackendMode(mode);
+    const QByteArray hostWayland = qgetenv("WAYLAND_DISPLAY");
+    const QByteArray hostX11 = qgetenv("DISPLAY");
+    const BackendMode effectiveMode = resolveEffectiveBackendMode(mode, hostWayland, hostX11);
+
+    if (effectiveMode == BackendMode::Headless) {
         qputenv("WLR_BACKENDS", "headless");
-    } else {
-        if (qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY")) {
+        m_activeBackendKind = QStringLiteral("headless");
+    } else if (effectiveMode == BackendMode::NestedWayland) {
+        if (hostWayland.trimmed().isEmpty()) {
             m_lastError = QStringLiteral("WAYLAND_DISPLAY ausente para modo nested Wayland.");
             return false;
         }
         qputenv("WLR_BACKENDS", "wayland");
+        m_activeBackendKind = QStringLiteral("nested-wayland");
+    } else {
+        const bool hasGraphical = !hostWayland.trimmed().isEmpty() || !hostX11.trimmed().isEmpty();
+        const bool logindActive = m_logindService && m_logindService->isSessionActive();
+        const bool logindControl = m_logindService && m_logindService->hasSessionControl();
+        const DrmPreconditionResult drmCheck = evaluateDrmPreconditions(
+            hostWayland, hostX11, hasGraphical, logindActive, logindControl);
+        if (!drmCheck.allowed) {
+            m_lastError = drmCheck.reason;
+            return false;
+        }
+        qputenv("WLR_BACKENDS", "drm,libinput");
+        m_activeBackendKind = QStringLiteral("drm-kms");
     }
+    Q_EMIT backendModeChanged();
 
     m_backend = m_server->attach<WBackend>();
     m_xdgShell = m_server->attach<WXdgShell>(5);
@@ -146,8 +227,8 @@ bool WaylibCompositorAdapter::initialize(WOutputRenderWindow *window,
     m_surfaceAdapter->attachXdgShell(m_xdgShell);
 
     m_server->start();
-    if (!m_server->isRunning() || !m_server->handle()) {
-        m_lastError = QStringLiteral("WServer::start() falhou ao criar wl_display.");
+    if (!m_server->isRunning() || !m_server->handle() || !m_backend || !m_backend->handle()) {
+        m_lastError = QStringLiteral("WServer::start() falhou ao criar wl_display/WBackend.");
         shutdown();
         return false;
     }
@@ -307,6 +388,11 @@ void WaylibCompositorAdapter::shutdown() {
         m_socketName.clear();
         Q_EMIT socketNameChanged();
     }
+    if (!m_activeBackendKind.isEmpty()) {
+        m_activeBackendKind.clear();
+        Q_EMIT backendModeChanged();
+    }
+    m_attachedInputDevices.clear();
 
     if (m_server && m_server->isRunning()) {
         m_server->stop();
@@ -330,6 +416,12 @@ void WaylibCompositorAdapter::shutdown() {
 void WaylibCompositorAdapter::onInputAdded(WInputDevice *device) {
     if (m_seat && device && !m_seat->deviceList().contains(device)) {
         m_seat->attachInputDevice(device);
+        if (!m_attachedInputDevices.contains(device)) {
+            m_attachedInputDevices.append(QPointer<WInputDevice>(device));
+        }
+        if (m_inputManager && m_outputAdapter && m_outputAdapter->primaryOutputSize().isValid()) {
+            m_inputManager->setKmsDisplayBounds(QRect(QPoint(0, 0), m_outputAdapter->primaryOutputSize()));
+        }
         if (device->type() == WInputDevice::Type::Pointer) {
             if (WOutput *primary = m_outputAdapter->primaryOutput()) {
                 bindCursorToOutput(primary);
@@ -357,6 +449,9 @@ void WaylibCompositorAdapter::bindCursorToOutput(WOutput *output) {
 }
 
 void WaylibCompositorAdapter::onInputRemoved(WInputDevice *device) {
+    if (device) {
+        m_attachedInputDevices.removeAll(device);
+    }
     if (m_seat && device) {
         m_seat->detachInputDevice(device);
     }
