@@ -6,12 +6,10 @@ find_package(Qt6 6.7 REQUIRED COMPONENTS
     Quick
     QuickControls2
     ShaderTools
-    WaylandCompositor
     DBus
 )
 
 find_package(Vulkan REQUIRED)
-find_package(WaylandScanner REQUIRED)
 find_package(PkgConfig QUIET)
 if(PkgConfig_FOUND)
     pkg_check_modules(LIBUDEV QUIET IMPORTED_TARGET libudev)

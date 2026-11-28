@@ -217,7 +217,7 @@ Item {
     onDesktopWidthChanged: syncMaximizedSurface()
     onDesktopHeightChanged: syncMaximizedSurface()
 
-    // Chassi óptico unificado VALO Graphics V2 (idêntico ao WaylandWindowContainer.qml)
+    // Chassi óptico unificado VALO Graphics V2
     ValoMaterialSurfaceV2 {
         id: clientDecorationV2
         objectName: "clientDecorationV2"

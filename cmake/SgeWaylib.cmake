@@ -1,6 +1,4 @@
-# Integração experimental opcional do backend Waylib/wlroots (Etapa 03.2.5.1).
-# Ativada apenas com -DSGE_ENABLE_WAYLIB_BACKEND=ON; não altera o build legado quando OFF.
-
+# Localização do backend oficial Waylib/wlroots e definição do módulo QML Waylib.Server
 if(NOT TARGET PkgConfig::WAYLAND_SERVER)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(WAYLAND_SERVER REQUIRED IMPORTED_TARGET wayland-server)
@@ -46,7 +44,7 @@ find_library(WAYLIB_WLROOTS_LIBRARY
 if(NOT WAYLIB_SERVER_INCLUDE_DIR OR NOT WAYLIB_WLROOTS_INCLUDE_DIR
    OR NOT WAYLIB_SERVER_LIBRARY OR NOT WAYLIB_WLROOTS_LIBRARY)
     message(FATAL_ERROR
-        "SGE_ENABLE_WAYLIB_BACKEND=ON requer WaylibServer e waylib-wlroots.\n"
+        "Waylib/wlroots backend requer WaylibServer e waylib-wlroots.\n"
         "  WAYLIB_SERVER_INCLUDE_DIR=${WAYLIB_SERVER_INCLUDE_DIR}\n"
         "  WAYLIB_WLROOTS_INCLUDE_DIR=${WAYLIB_WLROOTS_INCLUDE_DIR}\n"
         "  WAYLIB_SERVER_LIBRARY=${WAYLIB_SERVER_LIBRARY}\n"
@@ -68,27 +66,4 @@ set_target_properties(Sge::WaylibServer PROPERTIES
     IMPORTED_LOCATION "${WAYLIB_SERVER_LIBRARY}"
     INTERFACE_INCLUDE_DIRECTORIES "${WAYLIB_SERVER_INCLUDE_DIR};${WAYLIB_WLROOTS_INCLUDE_DIR}"
     INTERFACE_LINK_LIBRARIES "Sge::WaylibWlroots;Qt6::Core;Qt6::Gui;Qt6::GuiPrivate;Qt6::Quick;Qt6::QuickPrivate;PkgConfig::WAYLAND_SERVER;PkgConfig::WAYLIB_PIXMAN;PkgConfig::WAYLIB_XKBCOMMON;PkgConfig::WAYLIB_LIBDRM"
-)
-
-# Executável nested Waylib/wlroots consumindo sge_compositor_waylib (definido em SgeCompositorWaylib.cmake)
-qt_add_executable(systalia_waylib_nested
-    src/app/waylib_nested_main.cpp
-)
-
-qt_add_resources(systalia_waylib_nested "sge_waylib_qml"
-    PREFIX "/systalia/waylib"
-    BASE "src/qml/waylib"
-    FILES
-        src/qml/waylib/WaylibNestedShell.qml
-        src/qml/waylib/WaylibWindowFrame.qml
-)
-
-target_link_libraries(systalia_waylib_nested PRIVATE
-    sge_compositor_waylib
-    sge_core
-    Qt6::QuickControls2
-)
-
-target_compile_definitions(systalia_waylib_nested PRIVATE
-    SGE_WAYLIB_QML_IMPORT_PATH="${SGE_WAYLIB_QML_IMPORT_PATH}"
 )

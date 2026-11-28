@@ -1,17 +1,16 @@
-# ADR 0003 — Aposentadoria de `decorationV1` em `WaylandWindowContainer`
+# ADR 0003 — Aposentadoria de `decorationV1`, `WaylandWindowContainer` e `useGraphicsV2`
 
-- **Estado:** aceita e implementada na Consolidação 06.5
-- **Data:** 2026-11-21
-- **Contexto:** As Consolidações 06.1–06.4 migraram os componentes da shell para V2, reduziram dependências redundantes do renderer V1 e comprovaram paridade funcional de `decorationV2` frente a `decorationV1` em clientes Wayland (Alacritty, GTK3, Qt6) e XWayland modernos (GTK3 X11, Qt6 XCB, Alacritty X11). A Alpha pública do SYSTALIA ainda não foi lançada.
+- **Estado:** aceita na Consolidação 06.5 e concluída definitivamente na Arquitetura Limpa (`ARQ-03`, `ARQ-14`, `ARQ-15`)
+- **Data:** 2026-11-21 (atualizada em 2026-11-28)
+- **Contexto:** Na Consolidação 06.5, `decorationV1` foi aposentada em `WaylandWindowContainer.qml`, mantendo temporariamente `useGraphicsV2` e arquivos legados até a migração completa dos consumidores.
 
 ## Decisão
 
-1. **Aposentar `decorationV1` e o `Loader` condicional em `WaylandWindowContainer.qml`:** A decoração de janelas de clientes passa a instanciar diretamente `ValoMaterialSurfaceV2` (`clientDecorationV2`).
-2. **Descontinuar a escrita de `useGraphicsV2`:** `WaylandWindowContainer.qml` mantém `readonly property bool useGraphicsV2: true` exclusivamente para compatibilidade de leitura em sondas/observadores, sem suporte a fallback para `ValoGlass`.
-3. **Preservar temporariamente `ValoGlass.qml`, `SystaliaGlassItem`, `SystaliaGlassMaterial` e `shaders/valo_optical.*`:** Como ainda existem testes unitários e de ABI acoplados à implementação C++ V1 (`tst_ValoGlass`, `tst_ItemGeometry`, `tst_BackdropBinding`, `tst_SystaliaEngine`, `tst_UnifiedComposition`, `tst_MemoryAlignment`, `tst_OutputManager`, `tst_Phase4Audit`, `tst_ResourceLeakAudit`), a remoção física dos arquivos V1 ocorrerá somente após a migração ou aposentadoria explícita desses consumidores.
+1. **Remoção física definitiva da shell e decorações legadas:** `ShellRoot.qml`, `WaylandWindowContainer.qml`, `WaylandClientView.qml`, `main.qml`, `SystaliaTheme.qml` (V1) e as sondas diagnósticas acopladas (`ValoHeaderAlignmentProbe.hpp`, `ValoInternalResizeProbe.hpp`, `ValoStabilityProbe.hpp`) foram removidos do repositório.
+2. **Eliminação completa de `useGraphicsV2`:** Não existe mais propriedade ou flag de seleção V1/V2; a decoração server-side única é `WaylibWindowFrame.qml` sobre `ValoMaterialSurfaceV2` e `WaylibWindowController`.
+3. **Alinhamento da suíte de testes:** Os testes exclusivos de `SystaliaCompositor`/`ShellRoot.qml`/`sge_drm_poc` foram removidos e substituídos por cobertura direta no backend Waylib (`tst_waylib_backend`) dentro da suíte consolidada de 37 testes.
 
 ## Consequências
 
-- `WaylandWindowContainer.qml` deixa de ser consumidor ativo de `ValoGlass.qml` e elimina o `Loader` condicional V1/V2.
-- `ValoStabilityProbe.hpp` e `tst_ValoDecorations.cpp` passam a validar exclusivamente a decoração oficial V2 em `WaylandWindowContainer`.
-- A V2 ainda **não** é declarada renderer único do repositório enquanto `ValoGlass.qml`, `SystaliaGlassItem` e `shaders/valo_optical.*` permanecerem compilados e testados.
+- Não há mais código V1, fallbacks de decoração ou `QtWayland.Compositor` na árvore ativa.
+- A evolução de decorações e janelas (incluindo futuro suporte XWayland na Etapa 03.2.5.4) ocorre exclusivamente em `WaylibWindowFrame.qml`, `WaylibSurfaceAdapter` e `WaylibWindowController`.

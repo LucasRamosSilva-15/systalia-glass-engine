@@ -7,7 +7,6 @@
 #include <QTest>
 #include <memory>
 
-#include "SystaliaCompositor.hpp"
 #include "WorkspaceManagerService.hpp"
 
 class TestWorkspaceManager final : public QObject {
@@ -21,7 +20,7 @@ private slots:
     void windowWorkspaceAssociationAndPersistence();
     void moveActiveWindowToWorkspaceUpdatesAssociation();
     void destroyedWindowsAreCleanedUpAutomatically();
-    void compositorInterceptsWorkspaceKeyboardShortcuts();
+    void objectWorkspaceAssociationAndMoveSignals();
     void workspaceViewportTranslatesWithParallax();
     void userClosedOrMinimizedWindowsPreservedDuringCullingAndNewClientRegistration();
     void openWindowsReappearWhenSwitchingWorkspacesBackAndForth();
@@ -177,38 +176,24 @@ void TestWorkspaceManager::destroyedWindowsAreCleanedUpAutomatically() {
     QCOMPARE(manager.windowCountInWorkspace(1), 0);
 }
 
-void TestWorkspaceManager::compositorInterceptsWorkspaceKeyboardShortcuts() {
+void TestWorkspaceManager::objectWorkspaceAssociationAndMoveSignals() {
     WorkspaceManagerService manager;
-    SystaliaCompositor compositor;
-    QQuickWindow hostWindow;
-    compositor.attachTaskSwitcherWindow(&hostWindow);
+    QObject genericWindow;
+    QCOMPARE(manager.objectWorkspace(&genericWindow), 0);
 
-    QQuickItem activeWin;
-    manager.setWindowWorkspace(&activeWin, 0);
-    manager.setActiveWindow(&activeWin);
+    QSignalSpy objSpy(&manager, &WorkspaceManagerService::objectWorkspaceChanged);
+    QSignalSpy moveSpy(&manager, &WorkspaceManagerService::activeWindowMoveRequested);
 
-    // Super + Ctrl + Right -> Workspace 1
-    QKeyEvent nextPress(QEvent::KeyPress, Qt::Key_Right,
-                        Qt::MetaModifier | Qt::ControlModifier);
-    QCoreApplication::sendEvent(&hostWindow, &nextPress);
-    QCOMPARE(manager.currentWorkspace(), 1);
+    manager.setObjectWorkspace(&genericWindow, 2);
+    QCOMPARE(manager.objectWorkspace(&genericWindow), 2);
+    QCOMPARE(objSpy.count(), 1);
 
-    // Super + Ctrl + Left -> Workspace 0
-    QKeyEvent prevPress(QEvent::KeyPress, Qt::Key_Left,
-                        Qt::MetaModifier | Qt::ControlModifier);
-    QCoreApplication::sendEvent(&hostWindow, &prevPress);
-    QCOMPARE(manager.currentWorkspace(), 0);
+    manager.moveActiveWindowToWorkspace(3);
+    QCOMPARE(moveSpy.count(), 1);
+    QCOMPARE(moveSpy.first().first().toInt(), 3);
 
-    // Super + 4 -> Workspace 3
-    QKeyEvent switch4Press(QEvent::KeyPress, Qt::Key_4, Qt::MetaModifier);
-    QCoreApplication::sendEvent(&hostWindow, &switch4Press);
-    QCOMPARE(manager.currentWorkspace(), 3);
-
-    // Super + Shift + 3 -> Move active window para Workspace 2
-    QKeyEvent move3Press(QEvent::KeyPress, Qt::Key_3,
-                         Qt::MetaModifier | Qt::ShiftModifier);
-    QCoreApplication::sendEvent(&hostWindow, &move3Press);
-    QCOMPARE(manager.windowWorkspace(&activeWin), 2);
+    manager.unregisterObject(&genericWindow);
+    QCOMPARE(manager.objectWorkspace(&genericWindow), 0);
 }
 
 void TestWorkspaceManager::workspaceViewportTranslatesWithParallax() {

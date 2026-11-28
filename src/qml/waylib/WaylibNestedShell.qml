@@ -352,7 +352,7 @@ Item {
             anchors.fill: parent
             z: 10
 
-            // Wallpaper oficial VALO oceânico (idêntico ao ShellRoot.qml)
+            // Wallpaper oficial VALO oceânico
             Item {
                 id: valoWallpaper
                 objectName: "waylibWallpaper"

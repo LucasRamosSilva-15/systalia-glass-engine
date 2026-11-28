@@ -9,7 +9,7 @@ import "../graphics/v2" as GfxV2
  *
  * Encapsula a ValoDockV2 conectando-a aos serviços da Shell:
  * - ProcessLauncherService (aplicativos em execução)
- * - SystaliaCompositor (activeAppIds / janelas ativas)
+ * - WaylibSurfaceAdapter (activeAppIds / janelas ativas)
  * - WorkspaceManager (espaços de trabalho)
  * - Sinais e slots de controle de janelas
  */

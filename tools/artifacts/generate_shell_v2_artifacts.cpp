@@ -29,7 +29,6 @@
 #include "SystemControlService.hpp"
 #include "WorkspaceManagerService.hpp"
 #include "LiquidTilingService.hpp"
-#include "OutputManagerService.hpp"
 #include "InputDeviceManager.hpp"
 #include "LogindSessionService.hpp"
 #include "sge_artifact_dir.hpp"
@@ -69,7 +68,6 @@ int main(int argc, char **argv) {
     SystemControlService control;
     WorkspaceManagerService workspaces;
     LiquidTilingService tiling;
-    OutputManagerService outputs;
     LogindSessionService session;
     InputDeviceManager input;
 
@@ -83,7 +81,6 @@ int main(int argc, char **argv) {
     qmlRegisterSingletonInstance("Systalia.System", 1, 0, "SystemControl", &control);
     qmlRegisterSingletonInstance("Systalia.System", 1, 0, "WorkspaceManager", &workspaces);
     qmlRegisterSingletonInstance("Systalia.System", 1, 0, "LiquidTiling", &tiling);
-    qmlRegisterSingletonInstance("Systalia.System", 1, 0, "OutputManager", &outputs);
     qmlRegisterSingletonInstance("Systalia.System", 1, 0, "LogindSession", &session);
     qmlRegisterSingletonInstance("Systalia.System", 1, 0, "InputDeviceManager", &input);
 

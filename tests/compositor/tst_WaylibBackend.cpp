@@ -115,14 +115,78 @@ class tst_WaylibBackend final : public QObject {
 
 private slots:
     void initTestCase();
+    void cleanupTestCase();
     void initializationFailsGracefullyOnInvalidState();
     void windowControllerAndInternalStateCppLogic();
     void headlessAndMultiWindowValoShellLifecycle();
+    void waylandProtocolsAndXdgDecorationNegotiation();
+    void multiClientWorkspaceMoveAndFocusCycleE2E();
+
+private:
+    bool ensureLiveSession(const QString &socketPrefix);
+
+    std::unique_ptr<QQmlApplicationEngine> m_engine;
+    std::unique_ptr<WaylibCompositorAdapter> m_adapter;
+    std::unique_ptr<QObject> m_rootObj;
+    WOutputRenderWindow *m_renderWindow = nullptr;
 };
 
 void tst_WaylibBackend::initTestCase() {
     qml_register_types_Systalia_Engine();
     WaylibCompositorAdapter::registerQmlTypes();
+}
+
+void tst_WaylibBackend::cleanupTestCase() {
+    m_rootObj.reset();
+    if (m_adapter) {
+        m_adapter->shutdown();
+        m_adapter.reset();
+    }
+    m_renderWindow = nullptr;
+    m_engine.reset();
+}
+
+bool tst_WaylibBackend::ensureLiveSession(const QString &socketPrefix) {
+    if (m_adapter && m_adapter->isRunning() && m_rootObj && m_renderWindow) {
+        if (auto *wsMgr = WorkspaceManagerService::instance()) {
+            wsMgr->switchToWorkspace(0);
+        }
+        return true;
+    }
+    m_rootObj.reset();
+    m_adapter.reset();
+    m_engine = std::make_unique<QQmlApplicationEngine>();
+    m_engine->addImportPath(QStringLiteral(SGE_WAYLIB_QML_IMPORT_PATH));
+    m_engine->addImageProvider(QStringLiteral("desktopIcons"), new DesktopIconProvider());
+
+    m_adapter = std::make_unique<WaylibCompositorAdapter>();
+    QQmlComponent component(
+        m_engine.get(),
+        QUrl(QStringLiteral("qrc:/qt/qml/Systalia/Engine/src/qml/waylib/WaylibNestedShell.qml")));
+    if (component.isError()) {
+        qWarning().noquote() << component.errorString();
+        return false;
+    }
+    m_rootObj.reset(component.createWithInitialProperties(
+        {{QStringLiteral("compositorAdapter"), QVariant::fromValue(m_adapter.get())}}));
+    if (!m_rootObj) {
+        qWarning().noquote() << component.errorString();
+        return false;
+    }
+    m_renderWindow = qobject_cast<WOutputRenderWindow *>(
+        QQmlProperty::read(m_rootObj.get(), QStringLiteral("renderWindow")).value<QObject *>());
+    if (!m_renderWindow) {
+        return false;
+    }
+    const QString customSocket = QStringLiteral("%1-%2")
+                                     .arg(socketPrefix)
+                                     .arg(QCoreApplication::applicationPid());
+    if (!m_adapter->initialize(m_renderWindow, m_engine.get(),
+                               WaylibCompositorAdapter::BackendMode::Headless, customSocket)) {
+        qWarning().noquote() << m_adapter->lastError();
+        return false;
+    }
+    return true;
 }
 
 void tst_WaylibBackend::initializationFailsGracefullyOnInvalidState() {
@@ -188,24 +252,166 @@ void tst_WaylibBackend::windowControllerAndInternalStateCppLogic() {
     QVERIFY(!surfaceAdapter.filesWindowOpen());
 }
 
+void tst_WaylibBackend::waylandProtocolsAndXdgDecorationNegotiation() {
+    QVERIFY(ensureLiveSession(QStringLiteral("systalia-waylib-proto")));
+    WaylibCompositorAdapter &adapter = *m_adapter;
+    QVERIFY(adapter.isRunning());
+
+    auto *decoMgr = adapter.xdgDecorationManager();
+    QVERIFY(decoMgr != nullptr);
+    QCOMPARE(decoMgr->interfaceName(), QByteArrayView("zxdg_decoration_manager_v1"));
+    QCOMPARE(decoMgr->preferredMode(), WXdgDecorationManager::Server);
+
+    QSignalSpy modeSpy(decoMgr, &WXdgDecorationManager::preferredModeChanged);
+    decoMgr->setPreferredMode(WXdgDecorationManager::Client);
+    QCOMPARE(decoMgr->preferredMode(), WXdgDecorationManager::Client);
+    decoMgr->setPreferredMode(WXdgDecorationManager::Server);
+    QCOMPARE(decoMgr->preferredMode(), WXdgDecorationManager::Server);
+    QCOMPARE(modeSpy.count(), 2);
+
+    QProcess wlInfo;
+    QProcessEnvironment infoEnv = QProcessEnvironment::systemEnvironment();
+    infoEnv.insert(QStringLiteral("WAYLAND_DISPLAY"), adapter.socketName());
+    wlInfo.setProcessEnvironment(infoEnv);
+    wlInfo.start(QStringLiteral("wayland-info"));
+    QVERIFY2(wlInfo.waitForStarted(2000), qPrintable(wlInfo.errorString()));
+    QVERIFY(waitUntil([&]() { return wlInfo.state() == QProcess::NotRunning; }, 4000));
+    QCOMPARE(wlInfo.exitStatus(), QProcess::NormalExit);
+    QCOMPARE(wlInfo.exitCode(), 0);
+    const QByteArray infoOut = wlInfo.readAllStandardOutput();
+    for (const char *iface : {
+             "wl_compositor",
+             "wl_subcompositor",
+             "xdg_wm_base",
+             "wp_viewporter",
+             "wl_data_device_manager",
+             "xdg_activation_v1",
+             "zxdg_decoration_manager_v1",
+         }) {
+        QVERIFY2(infoOut.contains(iface), iface);
+    }
+}
+
+void tst_WaylibBackend::multiClientWorkspaceMoveAndFocusCycleE2E() {
+    QVERIFY(ensureLiveSession(QStringLiteral("systalia-waylib-e2e")));
+    WaylibCompositorAdapter &adapter = *m_adapter;
+    WOutputRenderWindow *renderWindow = m_renderWindow;
+    QTRY_VERIFY(adapter.outputAdapter()->outputCount() >= 1);
+
+    auto *surfaceAdapter = adapter.surfaceAdapter();
+    auto *clientLayer = renderWindow->findChild<QQuickItem *>(QStringLiteral("waylibClientLayer"));
+    QVERIFY(surfaceAdapter != nullptr && clientLayer != nullptr);
+
+    const QString clientBin = QCoreApplication::applicationDirPath() + QStringLiteral("/tst_waylib_test_client");
+    QVERIFY2(QFile::exists(clientBin), qPrintable(clientBin));
+
+    QProcess clientA;
+    QProcess clientB;
+    auto launchClient = [&](QProcess &proc, const QString &title, const QString &appId) {
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("wayland"));
+        env.insert(QStringLiteral("WAYLAND_DISPLAY"), adapter.socketName());
+        env.insert(QStringLiteral("SGE_TEST_CLIENT_TITLE"), title);
+        env.insert(QStringLiteral("SGE_TEST_CLIENT_APP_ID"), appId);
+        env.insert(QStringLiteral("SGE_TEST_CLIENT_MS"), QStringLiteral("0"));
+        proc.setProcessEnvironment(env);
+        proc.start(clientBin);
+    };
+
+    launchClient(clientA, QStringLiteral("E2E Alpha"), QStringLiteral("org.systalia.e2e.alpha"));
+    QVERIFY2(clientA.waitForStarted(3000), qPrintable(clientA.errorString()));
+    QVERIFY(waitUntil([&]() { return surfaceAdapter->surfaceCount() == 1; }, 5000));
+    auto *surfA = surfaceAdapter->activeSurface();
+    QVERIFY(surfA != nullptr);
+
+    launchClient(clientB, QStringLiteral("E2E Beta"), QStringLiteral("org.systalia.e2e.beta"));
+    QVERIFY2(clientB.waitForStarted(3000), qPrintable(clientB.errorString()));
+    QVERIFY(waitUntil([&]() { return surfaceAdapter->surfaceCount() == 2; }, 5000));
+    auto *surfB = surfaceAdapter->activeSurface();
+    QVERIFY(surfB != nullptr && surfB != surfA);
+
+    QVERIFY(waitUntil([&]() {
+        return findToplevelItemInLayer(clientLayer, surfA) != nullptr
+               && findToplevelItemInLayer(clientLayer, surfB) != nullptr;
+    }, 3000));
+
+    // Negociação de decoração server-side e redimensionamento de cliente real
+    QCOMPARE(adapter.xdgDecorationManager()->preferredMode(), WXdgDecorationManager::Server);
+    surfaceAdapter->resizeSurface(surfA, 640, 440);
+    QTRY_VERIFY(surfA->getContentGeometry().width() >= 600);
+
+    // Alternância de foco no mesmo workspace via cycleFocus()
+    QCOMPARE(surfaceAdapter->activeSurface(), surfB);
+    surfaceAdapter->cycleFocus();
+    QCOMPARE(surfaceAdapter->activeSurface(), surfA);
+    QVERIFY(waitUntil([&]() { return surfA->isActivated(); }, 3000));
+
+    // Movimentação de cliente B para Workspace 1 e verificação de visibilidade por workspace
+    auto *wsMgr = WorkspaceManagerService::instance();
+    QVERIFY(wsMgr != nullptr);
+    wsMgr->switchToWorkspace(0);
+    surfaceAdapter->setSurfaceWorkspace(surfB, 1);
+    QCOMPARE(surfaceAdapter->surfaceWorkspace(surfB), 1);
+
+    wsMgr->switchToWorkspace(1);
+    QTRY_COMPARE(wsMgr->currentWorkspace(), 1);
+    QCOMPARE(surfaceAdapter->topVisibleSurfaceForWorkspace(1), surfB);
+    surfaceAdapter->activateSurface(surfB);
+    QCOMPARE(surfaceAdapter->activeSurface(), surfB);
+
+    wsMgr->switchToWorkspace(0);
+    QTRY_COMPARE(wsMgr->currentWorkspace(), 0);
+    QCOMPARE(surfaceAdapter->topVisibleSurfaceForWorkspace(0), surfA);
+
+    // Fechamento limpo de A e validação de shutdown idempotente com B conectado após dispatch pendente (ARQ-01)
+    surfaceAdapter->requestClose(surfA);
+    QVERIFY(waitUntil([&]() {
+        return surfaceAdapter->surfaceCount() == 1
+               && clientA.state() == QProcess::NotRunning;
+    }, 5000));
+    QCOMPARE(clientA.exitCode(), 0);
+
+    surfaceAdapter->setSurfaceMaximized(surfB, true, 1024, 640);
+    surfaceAdapter->resizeSurface(surfB, 800, 520);
+    m_rootObj.reset();
+    adapter.shutdown();
+    QCoreApplication::processEvents();
+    QVERIFY(!adapter.isRunning());
+    QCOMPARE(adapter.outputAdapter()->outputCount(), 0);
+    adapter.shutdown();
+    if (clientB.state() != QProcess::NotRunning) {
+        if (!clientB.waitForFinished(3000)) {
+            clientB.terminate();
+            QVERIFY(clientB.waitForFinished(2000));
+        }
+    }
+}
+
 void tst_WaylibBackend::headlessAndMultiWindowValoShellLifecycle() {
     const QByteArray originalWaylandDisplay = qgetenv("WAYLAND_DISPLAY");
 
-    QQmlApplicationEngine engine;
-    engine.addImportPath(QStringLiteral(SGE_WAYLIB_QML_IMPORT_PATH));
-    engine.addImageProvider(QStringLiteral("desktopIcons"), new DesktopIconProvider());
+    m_engine = std::make_unique<QQmlApplicationEngine>();
+    m_engine->addImportPath(QStringLiteral(SGE_WAYLIB_QML_IMPORT_PATH));
+    m_engine->addImageProvider(QStringLiteral("desktopIcons"), new DesktopIconProvider());
 
-    WaylibCompositorAdapter adapter;
-    QQmlComponent component(&engine, QUrl(QStringLiteral("qrc:/systalia/waylib/WaylibNestedShell.qml")));
+    m_adapter = std::make_unique<WaylibCompositorAdapter>();
+    QQmlComponent component(
+        m_engine.get(),
+        QUrl(QStringLiteral("qrc:/qt/qml/Systalia/Engine/src/qml/waylib/WaylibNestedShell.qml")));
     QVERIFY2(!component.isError(), qPrintable(component.errorString()));
 
-    QScopedPointer<QObject> rootObj(component.createWithInitialProperties(
-        {{QStringLiteral("compositorAdapter"), QVariant::fromValue(&adapter)}}));
-    QVERIFY2(!rootObj.isNull(), qPrintable(component.errorString()));
+    m_rootObj.reset(component.createWithInitialProperties(
+        {{QStringLiteral("compositorAdapter"), QVariant::fromValue(m_adapter.get())}}));
+    QVERIFY2(m_rootObj != nullptr, qPrintable(component.errorString()));
 
-    auto *renderWindow = qobject_cast<WOutputRenderWindow *>(
-        QQmlProperty::read(rootObj.data(), QStringLiteral("renderWindow")).value<QObject *>());
-    QVERIFY(renderWindow != nullptr);
+    m_renderWindow = qobject_cast<WOutputRenderWindow *>(
+        QQmlProperty::read(m_rootObj.get(), QStringLiteral("renderWindow")).value<QObject *>());
+    QVERIFY(m_renderWindow != nullptr);
+
+    QQmlApplicationEngine &engine = *m_engine;
+    WaylibCompositorAdapter &adapter = *m_adapter;
+    QObject *rootObj = m_rootObj.get();
+    WOutputRenderWindow *renderWindow = m_renderWindow;
 
     // 1. Verifica TopBar V2, Dock V2, separação de camadas e backdrop real sem loop de feedback
     auto *contentLayer = renderWindow->findChild<QQuickItem *>(QStringLiteral("desktopContentLayer"));
@@ -625,7 +831,7 @@ void tst_WaylibBackend::headlessAndMultiWindowValoShellLifecycle() {
     QVERIFY(waitUntil([&]() { return surfA->isActivated(); }, 3000));
 
     // Maximizar e restaurar A: verifica geometria [8, 60, width-16, height-68], auto-hide da Dock e redimensionamento do cliente
-    QObject *rootItem = rootObj.data();
+    QObject *rootItem = rootObj;
     auto *toplevelItemAInit = findToplevelItemInLayer(clientLayer, surfA);
     QVERIFY(toplevelItemAInit != nullptr);
     auto *frameAMaxTest = toplevelItemAInit->parentItem()->parentItem();
@@ -852,21 +1058,13 @@ void tst_WaylibBackend::headlessAndMultiWindowValoShellLifecycle() {
     QCOMPARE(surfaceAdapter->activeTitle(), QStringLiteral("Window Beta"));
     QCOMPARE(topBar->property("activeWindowTitle").toString(), QString());
 
-    // 4. Encerra compositor ainda com cliente B conectado após dispatch pendente (ARQ-01, sem UAF) + shutdown idempotente
-    surfaceAdapter->setSurfaceMaximized(surfB, true, 1024, 640);
-    surfaceAdapter->resizeSurface(surfB, 800, 520);
-    rootObj.reset();
-    adapter.shutdown();
-    QCoreApplication::processEvents();
-    QVERIFY(!adapter.isRunning());
-    QCOMPARE(adapter.outputAdapter()->outputCount(), 0);
-    adapter.shutdown();
-    if (clientB.state() != QProcess::NotRunning) {
-        if (!clientB.waitForFinished(3000)) {
-            clientB.terminate();
-            QVERIFY(clientB.waitForFinished(2000));
-        }
-    }
+    // Encerra cliente B de forma limpa mantendo a sessão headless viva para os próximos slots
+    surfaceAdapter->requestClose(surfB);
+    QVERIFY(waitUntil([&]() {
+        return surfaceAdapter->surfaceCount() == 0
+               && clientB.state() == QProcess::NotRunning;
+    }, 5000));
+    QCOMPARE(clientB.exitCode(), 0);
 }
 
 int main(int argc, char *argv[]) {

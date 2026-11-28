@@ -3,12 +3,8 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
-#include <QtWaylandCompositor/QWaylandCompositor>
-#include <QtWaylandCompositor/QWaylandSeat>
 #include <fcntl.h>
 
-#include "compositor/outputs/OutputManagerService.hpp"
-#include "compositor/core/SystaliaCompositor.hpp"
 #include "services/input/InputDeviceManager.hpp"
 #include "services/windows/WorkspaceManagerService.hpp"
 
@@ -110,22 +106,21 @@ void tst_InputHardwareBackend::libinputPipelineToWaylandSeatAndGestureRouting() 
     wsManager.setTotalWorkspaces(4);
     wsManager.switchToWorkspace(0);
 
-    OutputManagerService outManager;
-    outManager.clearScreens();
-    outManager.addVirtualScreen(QStringLiteral("DP-1"), QRect(0, 0, 1920, 1080), 1.0, 144000);
-
     InputDeviceManager inputMgr;
     inputMgr.setKmsDisplayBounds(QRect(0, 0, 1920, 1080));
     inputMgr.setPointerPosition(QPointF(500.0, 400.0));
     inputMgr.setPointerAcceleration(1.5);
     inputMgr.resetTelemetryCounters();
 
-    SystaliaCompositor compositor;
-    compositor.setSocketName(QByteArrayLiteral("wayland-sge-input-test"));
-    compositor.create();
-    QVERIFY(compositor.isCreated());
-    QVERIFY(compositor.defaultSeat() != nullptr);
-    QCOMPARE(inputMgr.targetSeat(), static_cast<QObject *>(compositor.defaultSeat()));
+    QObject decoupledCompositor;
+    QObject decoupledSeat;
+    decoupledCompositor.setProperty("defaultSeat", QVariant::fromValue(&decoupledSeat));
+    int injectedKeys = 0;
+    inputMgr.attachCompositor(&decoupledCompositor);
+    inputMgr.setKeyInjector([&](uint32_t, bool) {
+        ++injectedKeys;
+    });
+    QCOMPARE(inputMgr.targetSeat(), &decoupledSeat);
 
     // Verifica callbacks da interface restrita libinput_interface
     const libinput_interface &iface = InputDeviceManager::restrictedInterface();

@@ -1,4 +1,4 @@
-# Módulo QML Systalia.Engine 1.0, singletons, recursos Figma e preservação de aliases QRC
+# Módulo QML Systalia.Engine 1.0 (sge_shell_valo), singletons, assets SVG Figma e shell Waylib V2
 set_source_files_properties(src/theme/qml/ValoTheme.qml PROPERTIES
     QT_QML_SINGLETON_TYPE TRUE
 )
@@ -12,13 +12,10 @@ foreach(asset IN LISTS sge_valo_assets)
     set_source_files_properties(${asset} PROPERTIES QT_RESOURCE_ALIAS "src/qml/assets/figma/${asset_name}")
 endforeach()
 
-# Preserva aliases QRC públicos (:/qt/qml/Systalia/Engine/src/qml/...) após reorganização hierárquica
-set_source_files_properties(src/shell/core/main.qml PROPERTIES QT_RESOURCE_ALIAS "src/qml/main.qml")
-set_source_files_properties(src/shell/core/ShellRoot.qml PROPERTIES QT_RESOURCE_ALIAS "src/qml/ShellRoot.qml")
+# Aliases QRC públicos em :/qt/qml/Systalia/Engine/src/qml/...
+set_source_files_properties(src/qml/waylib/WaylibNestedShell.qml PROPERTIES QT_RESOURCE_ALIAS "src/qml/waylib/WaylibNestedShell.qml")
+set_source_files_properties(src/qml/waylib/WaylibWindowFrame.qml PROPERTIES QT_RESOURCE_ALIAS "src/qml/waylib/WaylibWindowFrame.qml")
 set_source_files_properties(src/shell/core/WorkspaceViewport.qml PROPERTIES QT_RESOURCE_ALIAS "src/qml/WorkspaceViewport.qml")
-set_source_files_properties(src/shell/core/WaylandClientView.qml PROPERTIES QT_RESOURCE_ALIAS "src/qml/WaylandClientView.qml")
-set_source_files_properties(src/shell/core/WaylandWindowContainer.qml PROPERTIES QT_RESOURCE_ALIAS "src/qml/WaylandWindowContainer.qml")
-
 set_source_files_properties(src/theme/qml/ValoTheme.qml PROPERTIES QT_RESOURCE_ALIAS "src/qml/theme/ValoTheme.qml")
 
 set_source_files_properties(src/controls/frames/SystaliaG2Frame.qml PROPERTIES QT_RESOURCE_ALIAS "src/qml/shell/SystaliaG2Frame.qml")
@@ -57,18 +54,17 @@ foreach(gfx_qml IN ITEMS
     set_source_files_properties("src/graphics/v2/qml/${gfx_qml}" PROPERTIES QT_RESOURCE_ALIAS "src/qml/graphics/v2/${gfx_qml}")
 endforeach()
 
-qt_add_qml_module(sge_core
+qt_add_qml_module(sge_shell_valo
+    STATIC
     OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/Systalia/Engine"
     URI Systalia.Engine
     VERSION 1.0
     RESOURCE_PREFIX "/qt/qml"
     QML_FILES
-        src/shell/core/main.qml
-        src/shell/core/ShellRoot.qml
+        src/qml/waylib/WaylibNestedShell.qml
+        src/qml/waylib/WaylibWindowFrame.qml
         src/shell/core/WorkspaceViewport.qml
         src/theme/qml/ValoTheme.qml
-        src/shell/core/WaylandClientView.qml
-        src/shell/core/WaylandWindowContainer.qml
         src/controls/dock/ValoDockItem.qml
         src/controls/frames/SystaliaG2Frame.qml
         src/controls/windows/SystaliaWindowAction.qml
@@ -96,4 +92,15 @@ qt_add_qml_module(sge_core
     RESOURCES
         ${sge_valo_assets}
     NO_PLUGIN
+)
+
+add_dependencies(sge_shell_valo sge_tokens)
+
+target_link_libraries(sge_shell_valo PUBLIC
+    "$<LINK_LIBRARY:WHOLE_ARCHIVE,sge_graphics_v2>"
+    sge_shaders
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Quick
+    Qt6::Qml
 )

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <wglobal.h>
+#include <woutput.h>
 #include <wqmlcreator.h>
 #include <wquickoutputlayout.h>
 

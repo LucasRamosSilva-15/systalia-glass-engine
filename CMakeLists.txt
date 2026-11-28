@@ -11,6 +11,13 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
+# Mantém compatibilidade com invocações que passam -DSGE_ENABLE_WAYLIB_BACKEND=ON no cache;
+# a bifurcação OFF foi removida definitivamente na consolidação arquitetural (ARQ-03).
+if(DEFINED SGE_ENABLE_WAYLIB_BACKEND AND NOT SGE_ENABLE_WAYLIB_BACKEND)
+    message(FATAL_ERROR "SGE_ENABLE_WAYLIB_BACKEND=OFF não é mais suportado; Waylib é o backend único oficial.")
+endif()
+set(SGE_ENABLE_WAYLIB_BACKEND ON CACHE BOOL "Backend Waylib/wlroots (único oficial)" FORCE)
+
 include(cmake/Dependencies.cmake)
 
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Werror>")
@@ -18,16 +25,9 @@ add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Werror>")
 include(cmake/SgeTokens.cmake)
 include(cmake/SgeShaders.cmake)
 include(cmake/SgeGraphicsV2.cmake)
-
-option(SGE_ENABLE_WAYLIB_BACKEND "Enable experimental Waylib/wlroots nested compositor backend" OFF)
-if(SGE_ENABLE_WAYLIB_BACKEND)
-    include(cmake/SgeWaylib.cmake)
-    include(cmake/SgeCompositorWaylib.cmake)
-endif()
-
-include(cmake/SgeCore.cmake)
-include(cmake/SgeDrmPoc.cmake)
-include(cmake/SgeQml.cmake)
+include(cmake/SgeWaylib.cmake)
+include(cmake/SgeCompositorWaylib.cmake)
+include(cmake/SgeShellValo.cmake)
 include(cmake/SgeInstall.cmake)
 
 enable_testing()

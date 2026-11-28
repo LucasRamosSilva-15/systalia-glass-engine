@@ -22,7 +22,6 @@
 #include "SystemControlService.hpp"
 #include "WorkspaceManagerService.hpp"
 #include "LiquidTilingService.hpp"
-#include "OutputManagerService.hpp"
 #include "InputDeviceManager.hpp"
 #include "LogindSessionService.hpp"
 
@@ -51,7 +50,6 @@ private:
     SystemControlService m_control;
     WorkspaceManagerService m_workspaces;
     LiquidTilingService m_tiling;
-    OutputManagerService m_outputs;
     LogindSessionService m_session;
     InputDeviceManager m_input;
     std::unique_ptr<QQmlEngine> m_engine;
@@ -72,7 +70,6 @@ void tst_ValoShellV2::initTestCase() {
     qmlRegisterSingletonInstance("Systalia.System", 1, 0, "SystemControl", &m_control);
     qmlRegisterSingletonInstance("Systalia.System", 1, 0, "WorkspaceManager", &m_workspaces);
     qmlRegisterSingletonInstance("Systalia.System", 1, 0, "LiquidTiling", &m_tiling);
-    qmlRegisterSingletonInstance("Systalia.System", 1, 0, "OutputManager", &m_outputs);
     qmlRegisterSingletonInstance("Systalia.System", 1, 0, "LogindSession", &m_session);
     qmlRegisterSingletonInstance("Systalia.System", 1, 0, "InputDeviceManager", &m_input);
 

@@ -1,5 +1,6 @@
 build/
 dist/
+artifacts/
 .cache/
 .vscode/
 .idea/
@@ -9,8 +10,9 @@ compile_commands.json
 .directory
 CMakeUserPresets.json
 systalia-runs/
-artifacts/tmp-*
 docs/**/tmp-*
+*.log
 *.tmp
 __pycache__/
 *.pyc
+sge-nested-poc*

@@ -3,12 +3,12 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
-#include <QtWaylandCompositor/QWaylandCompositor>
-#include <QtWaylandCompositor/QWaylandSurface>
 #include <cmath>
 #include <memory>
 
-#include "compositor/outputs/OutputManagerService.hpp"
+#include <wserver.h>
+
+#include "compositor/waylib/WaylibOutputAdapter.hpp"
 #include "graphics/v2/materials/ValoGlassItemV2.hpp"
 #include "graphics/v2/backdrop/ValoBackdropProviderV2.hpp"
 #include "services/windows/LiquidTilingService.hpp"
@@ -20,7 +20,7 @@ class tst_Phase4Audit : public QObject {
 private slots:
     void workspaceOcclusionCullingAndVramPreservation();
     void tileSplitterStressAndG2FusedRadiiSafety();
-    void multiMonitorHotUnplugMigration();
+    void waylibOutputAdapterInitialStateAndScaleContract();
 };
 
 void tst_Phase4Audit::workspaceOcclusionCullingAndVramPreservation() {
@@ -167,67 +167,20 @@ void tst_Phase4Audit::tileSplitterStressAndG2FusedRadiiSafety() {
     }
 }
 
-void tst_Phase4Audit::multiMonitorHotUnplugMigration() {
-    QTemporaryDir runtimeDir;
-    QVERIFY(runtimeDir.isValid());
-    qputenv("XDG_RUNTIME_DIR", runtimeDir.path().toUtf8());
+void tst_Phase4Audit::waylibOutputAdapterInitialStateAndScaleContract() {
+    using Systalia::Compositor::WaylibBackend::WaylibOutputAdapter;
+    WAYLIB_SERVER_NAMESPACE::WServer server;
+    WaylibOutputAdapter outputAdapter(&server);
 
-    QWaylandCompositor compositor;
-    compositor.setSocketName(QByteArrayLiteral("wayland-sge-phase4-audit"));
-    compositor.create();
+    QCOMPARE(outputAdapter.outputCount(), 0);
+    QVERIFY(outputAdapter.primaryOutput() == nullptr);
+    QCOMPARE(outputAdapter.primaryOutputScale(), 1.0);
+    QCOMPARE(outputAdapter.outputScale(nullptr), 1.0);
+    QVERIFY(outputAdapter.outputLayout() != nullptr);
+    QVERIFY(outputAdapter.outputCreator() != nullptr);
 
-    OutputManagerService outputMgr;
-    outputMgr.attachCompositor(&compositor);
-    outputMgr.clearScreens();
-
-    const int primaryIdx = outputMgr.addVirtualScreen(
-        QStringLiteral("DP-1"), QRect(0, 0, 1920, 1080), 1.0, 60000);
-    const int secondaryIdx = outputMgr.addVirtualScreen(
-        QStringLiteral("DP-2"), QRect(1920, 0, 2560, 1440), 1.5, 144000);
-
-    QCOMPARE(primaryIdx, 0);
-    QCOMPARE(secondaryIdx, 1);
-    QCOMPARE(outputMgr.screenCount(), 2);
-
-    // Cria janela e superfície Wayland posicionadas no monitor secundário (DP-2)
-    QQuickItem secondaryWindow;
-    secondaryWindow.setX(2300.0);
-    secondaryWindow.setY(220.0);
-    secondaryWindow.setWidth(900.0);
-    secondaryWindow.setHeight(600.0);
-
-    QWaylandSurface clientSurface;
-
-    const int routedScreen = outputMgr.updateWindowOutputRouting(
-        &secondaryWindow, &clientSurface,
-        QRectF(secondaryWindow.x(), secondaryWindow.y(),
-               secondaryWindow.width(), secondaryWindow.height()));
-    QCOMPARE(routedScreen, 1);
-    QCOMPARE(outputMgr.windowScreenIndex(&secondaryWindow), 1);
-
-    outputMgr.setActiveCursorScreen(1);
-    QCOMPARE(outputMgr.activeCursorScreen(), 1);
-
-    QSignalSpy migratedSpy(&outputMgr, &OutputManagerService::windowMigratedOnHotUnplug);
-    QSignalSpy transitionSpy(&outputMgr, &OutputManagerService::windowScreenTransitioned);
-
-    // Simula desconexão abrupta (Hot-Unplug) do monitor secundário DP-2
-    const bool removed = outputMgr.removeScreen(1);
-    QVERIFY(removed);
-    QCOMPARE(outputMgr.screenCount(), 1);
-    QCOMPARE(outputMgr.activeCursorScreen(), 0);
-
-    // A janela órfã deve ter sido migrada para o ecrã primário (índice 0)
-    QCOMPARE(outputMgr.windowScreenIndex(&secondaryWindow), 0);
-    QCOMPARE(migratedSpy.count(), 1);
-    QCOMPARE(transitionSpy.count(), 1);
-
-    // As coordenadas da janela devem estar contidas dentro dos limites do monitor primário [0, 1920]x[0, 1080]
-    const QRect primaryBounds = outputMgr.screenGeometryAt(0);
-    QVERIFY(secondaryWindow.x() >= primaryBounds.x());
-    QVERIFY(secondaryWindow.x() + secondaryWindow.width() <= primaryBounds.x() + primaryBounds.width());
-    QVERIFY(secondaryWindow.y() >= primaryBounds.y());
-    QVERIFY(secondaryWindow.y() + secondaryWindow.height() <= primaryBounds.y() + primaryBounds.height());
+    outputAdapter.reset();
+    QCOMPARE(outputAdapter.outputCount(), 0);
 }
 
 QTEST_MAIN(tst_Phase4Audit)

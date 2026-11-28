@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtWayland.Compositor
 import Systalia.Engine
 
 Item {
@@ -118,14 +117,11 @@ Item {
                     color: "#071321"
                 }
 
-                WaylandQuickItem {
+                Rectangle {
                     id: liveSurfacePreview
                     anchors.fill: parent
-                    surface: taskCard.surface
-                    paintEnabled: Boolean(taskCard.surface)
-                    inputEventsEnabled: false
-                    touchEventsEnabled: false
-                    focusOnClick: false
+                    radius: 10
+                    color: "#091b2e"
                 }
 
                 Rectangle {

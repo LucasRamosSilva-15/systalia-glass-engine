@@ -8,12 +8,12 @@ export ELECTRON_OZONE_PLATFORM_HINT="auto"
 
 # Resolve o executável relativamente ao script, ao prefixo configurado ou ao PATH
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-if [ -x "$SCRIPT_DIR/systalia_glass_engine" ]; then
-    EXEC_BIN="$SCRIPT_DIR/systalia_glass_engine"
-elif [ -x "@CMAKE_INSTALL_FULL_BINDIR@/systalia_glass_engine" ]; then
-    EXEC_BIN="@CMAKE_INSTALL_FULL_BINDIR@/systalia_glass_engine"
+if [ -x "$SCRIPT_DIR/systalia" ]; then
+    EXEC_BIN="$SCRIPT_DIR/systalia"
+elif [ -x "@CMAKE_INSTALL_FULL_BINDIR@/systalia" ]; then
+    EXEC_BIN="@CMAKE_INSTALL_FULL_BINDIR@/systalia"
 else
-    EXEC_BIN="systalia_glass_engine"
+    EXEC_BIN="systalia"
 fi
 
 # Lançar compositor nativo preservando argumentos opcionais

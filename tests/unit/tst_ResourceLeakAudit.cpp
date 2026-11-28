@@ -8,7 +8,8 @@
 #include "graphics/v2/materials/ValoGlassMaterialV2.hpp"
 #include "AppRegistryService.hpp"
 #include "NotificationServer.hpp"
-#include "WindowStackModel.hpp"
+#include "compositor/waylib/WaylibSurfaceAdapter.hpp"
+#include "compositor/waylib/WaylibWindowController.hpp"
 #include "graphics/v2/core/SystaliaSurfacePropsV2.hpp"
 
 class TestResourceLeakAudit final : public QObject {
@@ -20,7 +21,7 @@ private slots:
     void materialBatchingComparison();
     void appRegistryServiceLifecycleInLoop();
     void notificationServerLifecycleInLoop();
-    void windowStackModelLifecycleInLoop();
+    void waylibSurfaceAdapterLifecycleInLoop();
 };
 
 void TestResourceLeakAudit::glassItemLifecycleInLoop() {
@@ -100,27 +101,18 @@ void TestResourceLeakAudit::notificationServerLifecycleInLoop() {
     }
 }
 
-void TestResourceLeakAudit::windowStackModelLifecycleInLoop() {
+void TestResourceLeakAudit::waylibSurfaceAdapterLifecycleInLoop() {
+    using namespace Systalia::Compositor::WaylibBackend;
     constexpr int ITERATIONS = 100;
     for (int i = 0; i < ITERATIONS; ++i) {
-        auto *model = new WindowStackModel();
-        QCOMPARE(model->windowCount(), 0);
-        QVERIFY(!model->taskSwitcherVisible());
-
-        auto *obj1 = new QObject(model);
-        auto *obj2 = new QObject(model);
-        model->registerWindow(obj1);
-        model->registerWindow(obj2);
-        model->promoteWindow(obj1);
-
-        QCOMPARE(model->windowCount(), 2);
-        QVERIFY(model->beginTaskSwitch(1));
-        QVERIFY(model->taskSwitcherVisible());
-
-        model->commitTaskSwitch();
-        QVERIFY(!model->taskSwitcherVisible());
-
-        delete model;
+        auto *adapter = new WaylibSurfaceAdapter();
+        auto *controller = new WaylibWindowController(adapter);
+        adapter->initializeInternalWindows(1280, 1264, 592);
+        adapter->raiseInternalWindow(QStringLiteral("files"));
+        QVERIFY(adapter->filesWindowOpen());
+        QCOMPARE(controller->maximizedBounds(1280, 760), QRectF(8, 60, 1264, 692));
+        adapter->reset();
+        delete adapter;
     }
 }
 

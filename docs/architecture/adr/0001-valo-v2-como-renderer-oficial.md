@@ -1,15 +1,16 @@
 # ADR 0001 — VALO V2 como renderer oficial
 
-- **Estado:** aceita e concluída na Consolidação 06.6B (VALO V2 como renderer único; renderer V1 removido)
-- **Data:** 2026-11-17
-- **Contexto:** a shell principal usa V2, mas V1 continua registrado no módulo QML, é compilado e aparece em fallback e testes. V2 também depende do tipo de matriz std140 declarado no cabeçalho de dados V1.
+- **Estado:** aceita e concluída na Consolidação 06.6B e homologada na Arquitetura Limpa (`ARQ-01` a `ARQ-16`)
+- **Data:** 2026-11-17 (atualizada em 2026-11-28)
+- **Contexto:** Na transição inicial, a shell principal já usava VALO V2, mas o renderer V1 e o compositor legado `QtWaylandCompositor` (`sge_core` / `sge_drm_poc`) ainda coexistiam em fallback e testes.
 
 ## Decisão
 
-Convergir para uma única implementação óptica V2. Migrar cada consumidor e testar sua paridade antes de retirar a implementação V1. Uma interface pública ou contrato ABI que precise continuar existindo deve ser preservado por um adaptador de compatibilidade sobre V2 ou por um contrato de dados independente, sem manter um segundo renderer ativo. A retirada do adaptador depende de uma política explícita de compatibilidade e de consumidores conhecidos.
+Convergir definitivamente para o motor óptico **VALO Glass V2** sobre o backend único **Waylib + wlroots**, no executável único **`systalia`**. O renderer V1, `SystaliaTheme.qml`, `ShellRoot.qml`, `WaylandWindowContainer.qml`, `sge_core` e `sge_drm_poc` foram removidos da base ativa.
 
-O protocolo Wayland versionado `z_systalia_surface_v1` não é o renderer V1 e não deve ser removido ou renomeado como parte dessa limpeza. Preservar apresentação direta e ciclo de vida dos buffers, os layouts GPU necessários (incluindo 128, 144 e 160 bytes enquanto houver dependência), os tokens, serviços, nomes públicos e recursos QML até que uma migração equivalente seja demonstrada. `SystaliaTheme` é utilizado por componentes V2; mapeamentos e cores precisam ser inventariados e migrados ou mantidos como compatibilidade, sem alteração visual arbitrária.
+O protocolo Wayland versionado `z_systalia_surface_v1` e os contratos ABI `std140` (160 bytes em `SystaliaSurfacePropsV2.hpp`, incluindo `inheritedOpacity` no offset 124 e `ValoStd140Matrix.hpp`) são preservados como contratos oficiais do motor gráfico V2.
 
 ## Consequências
 
-A exclusão exige referências rastreadas, baseline e testes de build, CTest, QSB e execução Wayland real. O fallback V1 deve permanecer até que o caminho V2 equivalente tenha validação de conteúdo, eventos, renderização e ciclo de vida. O sufixo `v1` em protocolo, dados ou testes não é critério de exclusão. O problema conhecido de conteúdo preto XWayland continua uma limitação identificada, não evidência de paridade.
+- **Renderer único:** `sge_graphics_v2` + `sge_shaders` constituem a única implementação óptica ativa, com pirâmide Dual-Kawase GPU compartilhada via `ValoBackdropProviderV2`, tokens gerados a partir de `src/theme/tokens/valo.tokens.json` (`sge_tokens`) e suporte a multi-output/DPR fracionário.
+- **Compositor único:** `sge_compositor_waylib` (Waylib/wlroots) substituiu integralmente `QtWaylandCompositor` e `sge_drm_poc`; a integração XWayland nativa (`WXWayland`) será construída diretamente sobre essa base limpa na Etapa 03.2.5.4.
