@@ -581,7 +581,8 @@ if(SGE_ENABLE_WAYLIB_BACKEND)
             "${CMAKE_SOURCE_DIR}/src/qml/waylib/WaylibWindowFrame.qml"
     )
     target_link_libraries(tst_waylib_backend PRIVATE
-        sge_waylib_backend
+        sge_compositor_waylib
+        sge_core
         Qt6::Test
     )
     target_compile_definitions(tst_waylib_backend PRIVATE

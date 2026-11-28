@@ -92,6 +92,35 @@ SystaliaCompositor::SystaliaCompositor(QObject *parent)
 
     if (auto *inputMgr = InputDeviceManager::instance()) {
         inputMgr->attachCompositor(this);
+        if (m_outputManager) {
+            const QRect bounds = m_outputManager->virtualCanvasBounds();
+            if (bounds.isValid() && bounds.width() > 0 && bounds.height() > 0) {
+                inputMgr->setKmsDisplayBounds(bounds);
+            }
+        }
+        inputMgr->setKeyInjector([this](quint32 scanCode, bool pressed) {
+            if (QWaylandSeat *seat = defaultSeat()) {
+                if (pressed) {
+                    seat->sendKeyPressEvent(scanCode);
+                } else {
+                    seat->sendKeyReleaseEvent(scanCode);
+                }
+            }
+        });
+        inputMgr->setSceneWindowProvider([this]() {
+            QList<QQuickWindow *> list;
+            for (QWaylandOutput *output : outputs()) {
+                if (auto *qw = qobject_cast<QQuickWindow *>(output->window())) {
+                    list.append(qw);
+                }
+            }
+            return list;
+        });
+        inputMgr->setCursorPositionObserver([](const QPointF &pos) {
+            if (auto *outMgr = OutputManagerService::instance()) {
+                outMgr->updateCursorPosition(pos);
+            }
+        });
     }
 
     m_xwaylandManager = new XWaylandManager(this);

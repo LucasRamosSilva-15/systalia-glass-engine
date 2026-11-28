@@ -1,6 +1,7 @@
 #include <QtTest>
 
 #include "compositor/waylib/WaylibCompositorAdapter.hpp"
+#include "compositor/waylib/WaylibWindowController.hpp"
 #include "services/applications/AppRegistryService.hpp"
 #include "services/applications/ProcessLauncherService.hpp"
 #include "services/system/SystemTelemetryService.hpp"
@@ -26,10 +27,13 @@
 #include <QTimer>
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
+#include <QQmlProperty>
 #include <QQuickItem>
 #include <QSignalSpy>
 
 using namespace Systalia::Compositor::WaylibBackend;
+
+void qml_register_types_Systalia_Engine();
 WAYLIB_SERVER_USE_NAMESPACE
 
 namespace {
@@ -112,10 +116,12 @@ class tst_WaylibBackend final : public QObject {
 private slots:
     void initTestCase();
     void initializationFailsGracefullyOnInvalidState();
+    void windowControllerAndInternalStateCppLogic();
     void headlessAndMultiWindowValoShellLifecycle();
 };
 
 void tst_WaylibBackend::initTestCase() {
+    qml_register_types_Systalia_Engine();
     WaylibCompositorAdapter::registerQmlTypes();
 }
 
@@ -136,6 +142,52 @@ void tst_WaylibBackend::initializationFailsGracefullyOnInvalidState() {
     }
 }
 
+void tst_WaylibBackend::windowControllerAndInternalStateCppLogic() {
+    WaylibWindowController ctrl;
+    QVERIFY(!ctrl.isResizing());
+    QCOMPARE(ctrl.cursorKeyForEdges(Qt::TopEdge | Qt::LeftEdge), QStringLiteral("resize-nwse"));
+    QCOMPARE(ctrl.cursorKeyForEdges(Qt::TopEdge | Qt::RightEdge), QStringLiteral("resize-nesw"));
+    QCOMPARE(ctrl.cursorKeyForEdges(Qt::LeftEdge), QStringLiteral("resize-ew"));
+    QCOMPARE(ctrl.cursorKeyForEdges(Qt::BottomEdge), QStringLiteral("resize-ns"));
+
+    // Resize Left + Top ancorando fixedRight/fixedBottom e respeitando minimumSize (240x160 cliente)
+    ctrl.beginResize(Qt::LeftEdge | Qt::TopEdge, QPointF(100, 100), QRectF(100, 100, 500, 400), 8, 50);
+    QVERIFY(ctrl.isResizing());
+    const QRectF resized = ctrl.updateResize(QPointF(150, 140), QSizeF(240, 160), QSizeF(0, 0), 8, 50);
+    QCOMPARE(resized.x() + resized.width(), 600.0);
+    QCOMPARE(resized.y() + resized.height(), 500.0);
+    QCOMPARE(resized.width(), 450.0);
+    QCOMPARE(resized.height(), 360.0);
+    const QRectF clampedMin = ctrl.updateResize(QPointF(580, 480), QSizeF(240, 160), QSizeF(0, 0), 8, 50);
+    QCOMPARE(clampedMin.width(), 256.0);
+    QCOMPARE(clampedMin.height(), 226.0);
+    ctrl.finishResize();
+    QVERIFY(!ctrl.isResizing());
+
+    // Maximização e clamping flutuante sob TopBar/Dock
+    QCOMPARE(ctrl.maximizedBounds(1280, 760), QRectF(8, 60, 1264, 692));
+    const QPointF underChrome = ctrl.clampFloatingPosition(
+        QPointF(-20, -40), QSizeF(480, 340), QSizeF(1280, 760), QPointF(8, 60), 50);
+    QCOMPARE(underChrome, QPointF(-20.0, -40.0));
+
+    // Estado C++ unificado de janelas internas e hasMaximizedWindowInActiveWorkspace
+    WaylibSurfaceAdapter surfaceAdapter;
+    surfaceAdapter.initializeInternalWindows(1280, 1264, 592);
+    QVERIFY(!surfaceAdapter.hasMaximizedWindowInActiveWorkspace());
+    surfaceAdapter.raiseInternalWindow(QStringLiteral("files"));
+    QVERIFY(surfaceAdapter.filesWindowOpen());
+    QCOMPARE(surfaceAdapter.filesWindowZOrder(), 32);
+    surfaceAdapter.toggleInternalWindowMaximized(QStringLiteral("files"), 1280, 760);
+    QVERIFY(surfaceAdapter.filesWindowMaximized());
+    QVERIFY(surfaceAdapter.hasMaximizedWindowInActiveWorkspace());
+    QCOMPARE(surfaceAdapter.filesWindowGeometry(), QRectF(8, 60, 1264, 692));
+    surfaceAdapter.toggleInternalWindowMaximized(QStringLiteral("files"), 1280, 760);
+    QVERIFY(!surfaceAdapter.filesWindowMaximized());
+    QVERIFY(!surfaceAdapter.hasMaximizedWindowInActiveWorkspace());
+    surfaceAdapter.closeInternalWindow(QStringLiteral("files"));
+    QVERIFY(!surfaceAdapter.filesWindowOpen());
+}
+
 void tst_WaylibBackend::headlessAndMultiWindowValoShellLifecycle() {
     const QByteArray originalWaylandDisplay = qgetenv("WAYLAND_DISPLAY");
 
@@ -151,7 +203,8 @@ void tst_WaylibBackend::headlessAndMultiWindowValoShellLifecycle() {
         {{QStringLiteral("compositorAdapter"), QVariant::fromValue(&adapter)}}));
     QVERIFY2(!rootObj.isNull(), qPrintable(component.errorString()));
 
-    auto *renderWindow = rootObj->findChild<WOutputRenderWindow *>();
+    auto *renderWindow = qobject_cast<WOutputRenderWindow *>(
+        QQmlProperty::read(rootObj.data(), QStringLiteral("renderWindow")).value<QObject *>());
     QVERIFY(renderWindow != nullptr);
 
     // 1. Verifica TopBar V2, Dock V2, separação de camadas e backdrop real sem loop de feedback

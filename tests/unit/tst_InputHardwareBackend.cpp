@@ -125,7 +125,7 @@ void tst_InputHardwareBackend::libinputPipelineToWaylandSeatAndGestureRouting() 
     compositor.create();
     QVERIFY(compositor.isCreated());
     QVERIFY(compositor.defaultSeat() != nullptr);
-    QCOMPARE(inputMgr.targetSeat(), compositor.defaultSeat());
+    QCOMPARE(inputMgr.targetSeat(), static_cast<QObject *>(compositor.defaultSeat()));
 
     // Verifica callbacks da interface restrita libinput_interface
     const libinput_interface &iface = InputDeviceManager::restrictedInterface();

@@ -70,33 +70,7 @@ set_target_properties(Sge::WaylibServer PROPERTIES
     INTERFACE_LINK_LIBRARIES "Sge::WaylibWlroots;Qt6::Core;Qt6::Gui;Qt6::GuiPrivate;Qt6::Quick;Qt6::QuickPrivate;PkgConfig::WAYLAND_SERVER;PkgConfig::WAYLIB_PIXMAN;PkgConfig::WAYLIB_XKBCOMMON;PkgConfig::WAYLIB_LIBDRM"
 )
 
-add_library(sge_waylib_backend STATIC
-    src/compositor/waylib/WaylibCompositorAdapter.hpp
-    src/compositor/waylib/WaylibCompositorAdapter.cpp
-    src/compositor/waylib/WaylibOutputAdapter.hpp
-    src/compositor/waylib/WaylibOutputAdapter.cpp
-    src/compositor/waylib/WaylibSurfaceAdapter.hpp
-    src/compositor/waylib/WaylibSurfaceAdapter.cpp
-)
-
-target_include_directories(sge_waylib_backend PUBLIC
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-)
-
-target_compile_definitions(sge_waylib_backend PUBLIC
-    SGE_HAS_WAYLIB_BACKEND=1
-    WLR_USE_UNSTABLE=1
-)
-
-target_link_libraries(sge_waylib_backend PUBLIC
-    sge_core
-    Sge::WaylibServer
-    Qt6::Core
-    Qt6::Gui
-    Qt6::Qml
-    Qt6::Quick
-)
-
+# Executável nested Waylib/wlroots consumindo sge_compositor_waylib (definido em SgeCompositorWaylib.cmake)
 qt_add_executable(systalia_waylib_nested
     src/app/waylib_nested_main.cpp
 )
@@ -110,7 +84,8 @@ qt_add_resources(systalia_waylib_nested "sge_waylib_qml"
 )
 
 target_link_libraries(systalia_waylib_nested PRIVATE
-    sge_waylib_backend
+    sge_compositor_waylib
+    sge_core
     Qt6::QuickControls2
 )
 

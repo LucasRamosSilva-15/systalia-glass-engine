@@ -10,25 +10,6 @@ qt_add_library(sge_core STATIC
     src/compositor/outputs/OutputManagerService.cpp
     src/compositor/xwayland/XWaylandManager.hpp
     src/compositor/xwayland/XWaylandManager.cpp
-    src/services/system/SystemTelemetryService.hpp
-    src/services/system/SystemTelemetryService.cpp
-    src/services/applications/ProcessLauncherService.hpp
-    src/services/applications/ProcessLauncherService.cpp
-    src/services/applications/AppRegistryService.hpp
-    src/services/applications/AppRegistryService.cpp
-    src/services/notifications/NotificationServer.hpp
-    src/services/notifications/NotificationServer.cpp
-    src/services/system/SystemControlService.hpp
-    src/services/system/SystemControlService.cpp
-    src/services/windows/WorkspaceManagerService.hpp
-    src/services/windows/WorkspaceManagerService.cpp
-    src/services/windows/LiquidTilingService.hpp
-    src/services/windows/LiquidTilingService.cpp
-    src/services/input/InputDeviceManager.hpp
-    src/services/input/InputDeviceManager.cpp
-    src/services/session/LogindSessionService.hpp
-    src/services/session/LogindSessionService.cpp
-    src/theme/tokens/ValoTokens.hpp
 )
 
 qt6_generate_wayland_protocol_server_sources(sge_core
@@ -61,6 +42,7 @@ target_include_directories(sge_core PUBLIC
 
 target_link_libraries(sge_core PUBLIC
     "$<LINK_LIBRARY:WHOLE_ARCHIVE,sge_graphics_v2>"
+    sge_compositor_waylib
     Qt6::Core
     Qt6::Gui
     Qt6::GuiPrivate

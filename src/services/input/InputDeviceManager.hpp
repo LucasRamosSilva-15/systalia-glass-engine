@@ -11,8 +11,9 @@
 #include <QSize>
 #include <QSocketNotifier>
 #include <QString>
-#include <QtWaylandCompositor/QWaylandCompositor>
-#include <QtWaylandCompositor/QWaylandSeat>
+#include <functional>
+
+class QQuickWindow;
 
 #ifdef SGE_HAVE_LIBINPUT
 #include <libinput.h>
@@ -129,9 +130,12 @@ public:
         const QString &filePath,
         const QString &drmDevice = QStringLiteral("/dev/dri/card0"));
 
-    // 3. Integração com QWaylandCompositor e QWaylandSeat
-    void attachCompositor(QWaylandCompositor *compositor);
-    [[nodiscard]] QWaylandSeat *targetSeat() const noexcept;
+    // 3. Integração desacoplada com compositor/seat (sem dependência de QtWaylandCompositor)
+    void attachCompositor(QObject *compositor);
+    [[nodiscard]] QObject *targetSeat() const noexcept;
+    void setKeyInjector(std::function<void(quint32, bool)> injector);
+    void setSceneWindowProvider(std::function<QList<QQuickWindow *>()> provider);
+    void setCursorPositionObserver(std::function<void(const QPointF &)> observer);
 
     [[nodiscard]] QString platformMode() const noexcept { return m_platformModeName; }
     [[nodiscard]] PlatformSessionMode sessionMode() const noexcept { return m_sessionMode; }
@@ -198,7 +202,10 @@ private:
 
     bool m_hardwareSuspended = false;
     QHash<int, QPair<quint32, quint32>> m_leasedDevices;
-    QPointer<QWaylandCompositor> m_compositor;
+    QPointer<QObject> m_compositor;
+    std::function<void(quint32, bool)> m_keyInjector;
+    std::function<QList<QQuickWindow *>()> m_sceneWindowProvider;
+    std::function<void(const QPointF &)> m_cursorObserver;
     PlatformSessionMode m_sessionMode = SessionNested;
     QString m_platformModeName = QStringLiteral("nested");
     QString m_activeDrmDevice = QStringLiteral("/dev/dri/card0");

@@ -9,6 +9,7 @@
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
+#include <QQmlProperty>
 #include <QSocketNotifier>
 #include <QTimer>
 
@@ -18,6 +19,8 @@
 #include <unistd.h>
 
 WAYLIB_SERVER_USE_NAMESPACE
+
+void qml_register_types_Systalia_Engine();
 
 namespace {
 int g_waylibSignalFd[2] = {-1, -1};
@@ -76,6 +79,7 @@ int main(int argc, char *argv[]) {
     QQmlApplicationEngine engine;
     engine.addImportPath(QStringLiteral(SGE_WAYLIB_QML_IMPORT_PATH));
     engine.addImageProvider(QStringLiteral("desktopIcons"), new DesktopIconProvider());
+    qml_register_types_Systalia_Engine();
     Systalia::Compositor::WaylibBackend::WaylibCompositorAdapter::registerQmlTypes();
 
     Systalia::Compositor::WaylibBackend::WaylibCompositorAdapter adapter;
@@ -93,7 +97,8 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    auto *renderWindow = rootObj->findChild<WOutputRenderWindow *>();
+    auto *renderWindow = qobject_cast<WOutputRenderWindow *>(
+        QQmlProperty::read(rootObj, QStringLiteral("renderWindow")).value<QObject *>());
     if (!renderWindow) {
         std::cerr << "[FAIL] OutputRenderWindow não encontrado em WaylibNestedShell.qml.\n";
         delete rootObj;

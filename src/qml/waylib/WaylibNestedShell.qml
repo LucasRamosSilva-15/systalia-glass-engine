@@ -8,29 +8,20 @@ import "qrc:/qt/qml/Systalia/Engine/src/qml/graphics/v2" as GfxV2
 Item {
     id: root
     required property var compositorAdapter
-    property bool filesWindowMaximized: false
-    property rect filesWindowRestoreGeometry: Qt.rect(48, 72, 701, 534)
-    property int filesWindowWorkspace: 0
-    property bool materialWindowMaximized: false
-    property rect materialWindowRestoreGeometry: Qt.rect(520, 72, 700, 534)
-    property int materialWindowWorkspace: 0
+    readonly property alias renderWindow: renderWindow
+    readonly property bool filesWindowMaximized: compositorAdapter && compositorAdapter.surfaceAdapter
+        ? compositorAdapter.surfaceAdapter.filesWindowMaximized : false
+    readonly property int filesWindowWorkspace: compositorAdapter && compositorAdapter.surfaceAdapter
+        ? compositorAdapter.surfaceAdapter.filesWindowWorkspace : 0
+    readonly property bool materialWindowMaximized: compositorAdapter && compositorAdapter.surfaceAdapter
+        ? compositorAdapter.surfaceAdapter.materialWindowMaximized : false
+    readonly property int materialWindowWorkspace: compositorAdapter && compositorAdapter.surfaceAdapter
+        ? compositorAdapter.surfaceAdapter.materialWindowWorkspace : 0
     property var orderedClientFrames: []
     readonly property int maxClientStages: 6
     readonly property int neededClientBackdropStages: Math.min(Math.max(0, orderedClientFrames.length - 1), maxClientStages)
-    readonly property bool hasMaximizedWindowInActiveWorkspace: {
-        const ws = WorkspaceManager.currentWorkspace
-        if (filesWindowMaximized && filesWindow.windowOpen && filesWindowWorkspace === ws) {
-            return true
-        }
-        if (materialWindowMaximized && materialWindow.windowOpen && materialWindowWorkspace === ws) {
-            return true
-        }
-        if (root.compositorAdapter && root.compositorAdapter.surfaceAdapter) {
-            const rev = root.compositorAdapter.surfaceAdapter.maximizedRevision
-            return rev >= 0 && root.compositorAdapter.surfaceAdapter.hasMaximizedSurfaceInWorkspace(ws)
-        }
-        return false
-    }
+    readonly property bool hasMaximizedWindowInActiveWorkspace: compositorAdapter && compositorAdapter.surfaceAdapter
+        ? compositorAdapter.surfaceAdapter.hasMaximizedWindowInActiveWorkspace : false
 
     property real filesWorkspaceOffsetX: (filesWindowWorkspace - WorkspaceManager.currentWorkspace) * renderWindow.width
     Behavior on filesWorkspaceOffsetX {
@@ -45,16 +36,10 @@ Item {
     }
 
     Component.onCompleted: {
-        filesWindow.width = Math.min(701, Math.max(520, clientLayer.width - 16))
-        filesWindow.height = Math.min(534, Math.max(400, clientLayer.height - 16))
-        filesWindow.x = Math.max(8, Math.min(48, renderWindow.width - filesWindow.width - 16))
-        filesWindow.y = 68
-
-        materialWindow.width = Math.min(700, Math.max(520, clientLayer.width - 16))
-        materialWindow.height = Math.min(534, Math.max(400, clientLayer.height - 16))
-        materialWindow.x = Math.max(8, renderWindow.width - materialWindow.width - 32)
-        materialWindow.y = 68
-
+        if (root.compositorAdapter && root.compositorAdapter.surfaceAdapter) {
+            root.compositorAdapter.surfaceAdapter.initializeInternalWindows(
+                renderWindow.width, clientLayer.width, clientLayer.height)
+        }
         WorkspaceManager.setWindowWorkspace(filesWindow, filesWindowWorkspace)
         WorkspaceManager.setWindowWorkspace(materialWindow, materialWindowWorkspace)
     }
@@ -62,49 +47,31 @@ Item {
     component ShellResizeHandles: Item {
         id: handles
         required property Item targetWindow
+        required property string windowKey
         property real minimumWidth: 520
         property real minimumHeight: 400
-        property point startPointer
-        property rect startGeometry
+        WaylibWindowController { id: resizeCtrl }
         anchors.fill: parent
         z: 1000
         visible: enabled
-        function cursorKeyForEdges(edges) {
-            const h = (edges & (Qt.LeftEdge | Qt.RightEdge)) !== 0
-            const v = (edges & (Qt.TopEdge | Qt.BottomEdge)) !== 0
-            if ((edges === (Qt.TopEdge | Qt.LeftEdge)) || (edges === (Qt.BottomEdge | Qt.RightEdge)))
-                return "resize-nwse"
-            if ((edges === (Qt.TopEdge | Qt.RightEdge)) || (edges === (Qt.BottomEdge | Qt.LeftEdge)))
-                return "resize-nesw"
-            if (h && !v) return "resize-ew"
-            if (v && !h) return "resize-ns"
-            return "default"
-        }
         function begin(edges, point) {
             root.bringInternalWindowToFront(targetWindow)
-            startPointer = point
-            startGeometry = Qt.rect(targetWindow.x, targetWindow.y, targetWindow.width, targetWindow.height)
+            resizeCtrl.beginResize(edges, point,
+                                   Qt.rect(targetWindow.x, targetWindow.y, targetWindow.width, targetWindow.height),
+                                   0, 0)
             if (root.compositorAdapter) {
-                root.compositorAdapter.compositorCursorOverride = cursorKeyForEdges(edges)
+                root.compositorAdapter.compositorCursorOverride = resizeCtrl.cursorKeyForEdges(edges)
             }
         }
         function move(edges, point) {
-            const dx = point.x - startPointer.x
-            const dy = point.y - startPointer.y
-            let w = startGeometry.width
-            let h = startGeometry.height
-            if (edges & Qt.LeftEdge) w = Math.max(minimumWidth, startGeometry.width - dx)
-            if (edges & Qt.RightEdge) w = Math.max(minimumWidth, startGeometry.width + dx)
-            if (edges & Qt.TopEdge) h = Math.max(minimumHeight, startGeometry.height - dy)
-            if (edges & Qt.BottomEdge) h = Math.max(minimumHeight, startGeometry.height + dy)
-            if (edges & Qt.LeftEdge) targetWindow.x = startGeometry.x + startGeometry.width - w
-            if (edges & Qt.TopEdge) targetWindow.y = startGeometry.y + startGeometry.height - h
-            targetWindow.width = w
-            targetWindow.height = h
+            const nextRect = resizeCtrl.updateResize(
+                point, Qt.size(minimumWidth, minimumHeight), Qt.size(0, 0), 0, 0)
+            if (root.compositorAdapter && root.compositorAdapter.surfaceAdapter) {
+                root.compositorAdapter.surfaceAdapter.setInternalWindowGeometry(windowKey, nextRect)
+            }
         }
         function finish() {
-            targetWindow.restoreGeometry = Qt.rect(targetWindow.x, targetWindow.y,
-                                                    targetWindow.width, targetWindow.height)
+            resizeCtrl.finishResize()
             if (root.compositorAdapter) {
                 root.compositorAdapter.compositorCursorOverride = ""
             }
@@ -138,7 +105,7 @@ Item {
                     if (!root.compositorAdapter) {
                         return
                     }
-                    const key = handles.cursorKeyForEdges(modelData.edges)
+                    const key = resizeCtrl.cursorKeyForEdges(modelData.edges)
                     if (containsMouse) {
                         root.compositorAdapter.hoveredCursorKey = key
                     } else if (root.compositorAdapter.hoveredCursorKey === key) {
@@ -170,14 +137,22 @@ Item {
     }
 
     function rebuildOrderedClientFrames() {
+        if (!root.compositorAdapter || !root.compositorAdapter.surfaceAdapter) {
+            orderedClientFrames = []
+            return
+        }
+        const orderedSurfaces = root.compositorAdapter.surfaceAdapter.orderedClientSurfaces
         let list = []
-        for (let i = 0; i < surfaceRepeater.count; ++i) {
-            const item = surfaceRepeater.itemAt(i)
-            if (item && item.visible) {
-                list.push(item)
+        for (let s = 0; s < orderedSurfaces.length; ++s) {
+            const targetSurf = orderedSurfaces[s]
+            for (let i = 0; i < surfaceRepeater.count; ++i) {
+                const item = surfaceRepeater.itemAt(i)
+                if (item && item.visible && item.windowShellSurface === targetSurf) {
+                    list.push(item)
+                    break
+                }
             }
         }
-        list.sort((a, b) => a.windowZOrder - b.windowZOrder)
         orderedClientFrames = list
     }
 
@@ -202,98 +177,68 @@ Item {
     }
 
     function bringInternalWindowToFront(win) {
-        if (!win) {
+        if (!win || !root.compositorAdapter || !root.compositorAdapter.surfaceAdapter) {
             return
         }
-        if (win === filesWindow) {
-            filesWindow.z = 32
-            materialWindow.z = 31
-        } else if (win === materialWindow) {
-            materialWindow.z = 32
-            filesWindow.z = 31
-        }
+        root.compositorAdapter.surfaceAdapter.raiseInternalWindow(win === filesWindow ? "files" : "material")
         controlCenter.close()
         flowMenu.close()
     }
 
     function raiseFileWindow() {
-        WorkspaceManager.switchToWorkspace(filesWindowWorkspace)
-        filesWindow.windowOpen = true
-        filesWindow.visible = true
-        bringInternalWindowToFront(filesWindow)
+        if (root.compositorAdapter && root.compositorAdapter.surfaceAdapter) {
+            root.compositorAdapter.surfaceAdapter.raiseInternalWindow("files")
+        }
+        controlCenter.close()
+        flowMenu.close()
         filesWindow.forceActiveFocus()
     }
 
     function minimizeFileWindow() {
-        filesWindow.windowOpen = false
-        filesWindow.visible = false
+        if (root.compositorAdapter && root.compositorAdapter.surfaceAdapter) {
+            root.compositorAdapter.surfaceAdapter.minimizeInternalWindow("files")
+        }
     }
 
     function closeFileWindow() {
-        if (filesWindowMaximized) {
-            toggleFileWindowMaximized()
+        if (root.compositorAdapter && root.compositorAdapter.surfaceAdapter) {
+            root.compositorAdapter.surfaceAdapter.closeInternalWindow("files")
         }
-        filesWindow.windowOpen = false
-        filesWindow.visible = false
     }
 
     function toggleFileWindowMaximized() {
-        if (filesWindowMaximized) {
-            filesWindow.x = filesWindowRestoreGeometry.x
-            filesWindow.y = filesWindowRestoreGeometry.y
-            filesWindow.width = filesWindowRestoreGeometry.width
-            filesWindow.height = filesWindowRestoreGeometry.height
-            filesWindowMaximized = false
-            return
+        if (root.compositorAdapter && root.compositorAdapter.surfaceAdapter) {
+            root.compositorAdapter.surfaceAdapter.toggleInternalWindowMaximized(
+                "files", renderWindow.width, renderWindow.height)
         }
-        filesWindowRestoreGeometry = Qt.rect(filesWindow.x, filesWindow.y,
-                                             filesWindow.width, filesWindow.height)
-        filesWindow.x = 8
-        filesWindow.y = 60
-        filesWindow.width = Math.max(520, renderWindow.width - 16)
-        filesWindow.height = Math.max(400, renderWindow.height - 68)
-        filesWindowMaximized = true
-        raiseFileWindow()
     }
 
     function raiseMaterialWindow() {
-        WorkspaceManager.switchToWorkspace(materialWindowWorkspace)
-        materialWindow.windowOpen = true
-        materialWindow.visible = true
-        bringInternalWindowToFront(materialWindow)
+        if (root.compositorAdapter && root.compositorAdapter.surfaceAdapter) {
+            root.compositorAdapter.surfaceAdapter.raiseInternalWindow("material")
+        }
+        controlCenter.close()
+        flowMenu.close()
         materialWindow.forceActiveFocus()
     }
 
     function minimizeMaterialWindow() {
-        materialWindow.windowOpen = false
-        materialWindow.visible = false
+        if (root.compositorAdapter && root.compositorAdapter.surfaceAdapter) {
+            root.compositorAdapter.surfaceAdapter.minimizeInternalWindow("material")
+        }
     }
 
     function closeMaterialWindow() {
-        if (materialWindowMaximized) {
-            toggleMaterialWindowMaximized()
+        if (root.compositorAdapter && root.compositorAdapter.surfaceAdapter) {
+            root.compositorAdapter.surfaceAdapter.closeInternalWindow("material")
         }
-        materialWindow.windowOpen = false
-        materialWindow.visible = false
     }
 
     function toggleMaterialWindowMaximized() {
-        if (materialWindowMaximized) {
-            materialWindow.x = materialWindowRestoreGeometry.x
-            materialWindow.y = materialWindowRestoreGeometry.y
-            materialWindow.width = materialWindowRestoreGeometry.width
-            materialWindow.height = materialWindowRestoreGeometry.height
-            materialWindowMaximized = false
-            return
+        if (root.compositorAdapter && root.compositorAdapter.surfaceAdapter) {
+            root.compositorAdapter.surfaceAdapter.toggleInternalWindowMaximized(
+                "material", renderWindow.width, renderWindow.height)
         }
-        materialWindowRestoreGeometry = Qt.rect(materialWindow.x, materialWindow.y,
-                                                materialWindow.width, materialWindow.height)
-        materialWindow.x = 8
-        materialWindow.y = 60
-        materialWindow.width = Math.max(520, renderWindow.width - 16)
-        materialWindow.height = Math.max(400, renderWindow.height - 68)
-        materialWindowMaximized = true
-        raiseMaterialWindow()
     }
 
     Connections {
@@ -307,6 +252,23 @@ Item {
         target: WorkspaceManager
         function onCurrentWorkspaceChanged() {
             Qt.callLater(root.rebuildOrderedClientFrames)
+        }
+    }
+
+    Connections {
+        target: root.compositorAdapter ? root.compositorAdapter.surfaceAdapter : null
+        ignoreUnknownSignals: true
+        function onInternalWindowsChanged() {
+            const sa = root.compositorAdapter ? root.compositorAdapter.surfaceAdapter : null
+            if (!sa) return
+            filesWindow.x = sa.filesWindowGeometry.x
+            filesWindow.y = sa.filesWindowGeometry.y
+            filesWindow.width = sa.filesWindowGeometry.width
+            filesWindow.height = sa.filesWindowGeometry.height
+            materialWindow.x = sa.materialWindowGeometry.x
+            materialWindow.y = sa.materialWindowGeometry.y
+            materialWindow.width = sa.materialWindowGeometry.width
+            materialWindow.height = sa.materialWindowGeometry.height
         }
     }
 
@@ -341,19 +303,15 @@ Item {
         Component.onCompleted: SystemTelemetry.attachWindow(renderWindow)
         onRenderEnd: SystemTelemetry.recordFrame()
         onWidthChanged: {
-            if (root.filesWindowMaximized) {
-                filesWindow.width = Math.max(520, renderWindow.width - 16)
-            }
-            if (root.materialWindowMaximized) {
-                materialWindow.width = Math.max(520, renderWindow.width - 16)
+            if (root.compositorAdapter && root.compositorAdapter.surfaceAdapter) {
+                root.compositorAdapter.surfaceAdapter.updateDesktopSizeForInternalWindows(
+                    renderWindow.width, renderWindow.height)
             }
         }
         onHeightChanged: {
-            if (root.filesWindowMaximized) {
-                filesWindow.height = Math.max(400, renderWindow.height - 68)
-            }
-            if (root.materialWindowMaximized) {
-                materialWindow.height = Math.max(400, renderWindow.height - 68)
+            if (root.compositorAdapter && root.compositorAdapter.surfaceAdapter) {
+                root.compositorAdapter.surfaceAdapter.updateDesktopSizeForInternalWindows(
+                    renderWindow.width, renderWindow.height)
             }
         }
 
@@ -621,13 +579,19 @@ Item {
             SystaliaFilesWindowV2 {
                 id: filesWindow
                 objectName: "waylibFilesWindowV2"
+                windowOpen: root.compositorAdapter && root.compositorAdapter.surfaceAdapter
+                    ? root.compositorAdapter.surfaceAdapter.filesWindowOpen : false
                 visible: windowOpen && (root.filesWindowWorkspace === WorkspaceManager.currentWorkspace || WorkspaceManager.isTransitioning)
-                windowOpen: false
-                x: 48
-                y: 68
-                width: 701
-                height: 534
-                z: 31
+                x: root.compositorAdapter && root.compositorAdapter.surfaceAdapter
+                    ? root.compositorAdapter.surfaceAdapter.filesWindowGeometry.x : 48
+                y: root.compositorAdapter && root.compositorAdapter.surfaceAdapter
+                    ? root.compositorAdapter.surfaceAdapter.filesWindowGeometry.y : 68
+                width: root.compositorAdapter && root.compositorAdapter.surfaceAdapter
+                    ? root.compositorAdapter.surfaceAdapter.filesWindowGeometry.width : 701
+                height: root.compositorAdapter && root.compositorAdapter.surfaceAdapter
+                    ? root.compositorAdapter.surfaceAdapter.filesWindowGeometry.height : 534
+                z: root.compositorAdapter && root.compositorAdapter.surfaceAdapter
+                    ? root.compositorAdapter.surfaceAdapter.filesWindowZOrder : 31
                 blurProfile: materialWindow.materialActive ? materialWindow.blurProfile : 0
                 backdropSource: internalWindowBackdrop.sourceFor(filesWindow)
                 screenResolution: Qt.vector2d(renderWindow.width * renderWindow.devicePixelRatio,
@@ -653,6 +617,7 @@ Item {
                 objectName: "waylibFilesResizeHandles"
                 parent: filesWindow
                 targetWindow: filesWindow
+                windowKey: "files"
                 minimumWidth: 520
                 minimumHeight: 400
                 enabled: filesWindow.visible && !root.filesWindowMaximized && filesWindow.snapState === 0
@@ -661,13 +626,19 @@ Item {
             SystaliaMaterialWindow {
                 id: materialWindow
                 objectName: "waylibMaterialWindow"
+                windowOpen: root.compositorAdapter && root.compositorAdapter.surfaceAdapter
+                    ? root.compositorAdapter.surfaceAdapter.materialWindowOpen : false
                 visible: windowOpen && (root.materialWindowWorkspace === WorkspaceManager.currentWorkspace || WorkspaceManager.isTransitioning)
-                windowOpen: false
-                x: 520
-                y: 68
-                width: 700
-                height: 534
-                z: 32
+                x: root.compositorAdapter && root.compositorAdapter.surfaceAdapter
+                    ? root.compositorAdapter.surfaceAdapter.materialWindowGeometry.x : 520
+                y: root.compositorAdapter && root.compositorAdapter.surfaceAdapter
+                    ? root.compositorAdapter.surfaceAdapter.materialWindowGeometry.y : 68
+                width: root.compositorAdapter && root.compositorAdapter.surfaceAdapter
+                    ? root.compositorAdapter.surfaceAdapter.materialWindowGeometry.width : 700
+                height: root.compositorAdapter && root.compositorAdapter.surfaceAdapter
+                    ? root.compositorAdapter.surfaceAdapter.materialWindowGeometry.height : 534
+                z: root.compositorAdapter && root.compositorAdapter.surfaceAdapter
+                    ? root.compositorAdapter.surfaceAdapter.materialWindowZOrder : 32
                 blurProfile: 1
                 backdropSource: internalWindowBackdrop.sourceFor(materialWindow)
                 screenResolution: Qt.vector2d(renderWindow.width * renderWindow.devicePixelRatio,
@@ -686,6 +657,7 @@ Item {
                 objectName: "waylibMaterialResizeHandles"
                 parent: materialWindow
                 targetWindow: materialWindow
+                windowKey: "material"
                 minimumWidth: 520
                 minimumHeight: 400
                 enabled: materialWindow.visible && !root.materialWindowMaximized && materialWindow.snapState === 0

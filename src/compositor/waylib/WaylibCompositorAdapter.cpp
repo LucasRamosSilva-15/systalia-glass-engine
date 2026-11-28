@@ -1,4 +1,5 @@
 #include "WaylibCompositorAdapter.hpp"
+#include "WaylibWindowController.hpp"
 
 #include "AppRegistryService.hpp"
 #include "LiquidTilingService.hpp"
@@ -33,8 +34,6 @@ extern "C" {
 #include <QJSEngine>
 #include <QQmlEngine>
 
-void qml_register_types_Systalia_Engine();
-
 WAYLIB_SERVER_USE_NAMESPACE
 
 namespace Systalia::Compositor::WaylibBackend {
@@ -46,7 +45,7 @@ void WaylibCompositorAdapter::registerQmlTypes() {
     }
     registered = true;
 
-    qml_register_types_Systalia_Engine();
+    qmlRegisterType<WaylibWindowController>("Systalia.Engine", 1, 0, "WaylibWindowController");
     qmlRegisterSingletonType<SystemTelemetryService>(
         "Systalia.System", 1, 0, "SystemTelemetry",
         [](QQmlEngine *, QJSEngine *) -> QObject * {

@@ -1,7 +1,6 @@
 #include "InputDeviceManager.hpp"
 
 #include "LogindSessionService.hpp"
-#include "OutputManagerService.hpp"
 #include "WorkspaceManagerService.hpp"
 
 #include <QDebug>
@@ -16,10 +15,6 @@
 #include <QGuiApplication>
 #include <QQuickWindow>
 #include <QStandardPaths>
-#include <QtWaylandCompositor/QWaylandOutput>
-#include <QtWaylandCompositor/QWaylandKeyboard>
-#include <QtWaylandCompositor/QWaylandPointer>
-#include <QtWaylandCompositor/QWaylandView>
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
@@ -79,14 +74,6 @@ InputDeviceManager::InputDeviceManager(QObject *parent)
             if (suspended || !logind->hasPausedDevices())
                 setHardwareSuspended(suspended);
         });
-    }
-
-    if (auto *outMgr = OutputManagerService::instance()) {
-        const QRect bounds = outMgr->virtualCanvasBounds();
-        if (bounds.isValid() && bounds.width() > 0 && bounds.height() > 0) {
-            m_kmsDisplayBounds = bounds;
-            m_pointerPosition = QRectF(bounds).center();
-        }
     }
 }
 
@@ -388,18 +375,30 @@ bool InputDeviceManager::writeEglfsKmsConfigFile(const QString &filePath,
     return written == payload.size();
 }
 
-void InputDeviceManager::attachCompositor(QWaylandCompositor *compositor) {
+void InputDeviceManager::attachCompositor(QObject *compositor) {
     if (m_compositor == compositor) {
         return;
     }
     m_compositor = compositor;
 }
 
-QWaylandSeat *InputDeviceManager::targetSeat() const noexcept {
+QObject *InputDeviceManager::targetSeat() const noexcept {
     if (!m_compositor) {
         return nullptr;
     }
-    return m_compositor->defaultSeat();
+    return m_compositor->property("defaultSeat").value<QObject *>();
+}
+
+void InputDeviceManager::setKeyInjector(std::function<void(quint32, bool)> injector) {
+    m_keyInjector = std::move(injector);
+}
+
+void InputDeviceManager::setSceneWindowProvider(std::function<QList<QQuickWindow *>()> provider) {
+    m_sceneWindowProvider = std::move(provider);
+}
+
+void InputDeviceManager::setCursorPositionObserver(std::function<void(const QPointF &)> observer) {
+    m_cursorObserver = std::move(observer);
 }
 
 void InputDeviceManager::setPointerAcceleration(qreal factor) {
@@ -507,11 +506,21 @@ void InputDeviceManager::setHardwareSuspended(bool suspended) {
 }
 
 bool InputDeviceManager::dispatchPointerToScene(QEvent::Type type, Qt::MouseButton button) {
-    if (!m_compositor)
+    QList<QQuickWindow *> windows;
+    if (m_sceneWindowProvider) {
+        windows = m_sceneWindowProvider();
+    } else {
+        for (QWindow *w : QGuiApplication::topLevelWindows()) {
+            if (auto *qw = qobject_cast<QQuickWindow *>(w)) {
+                windows.append(qw);
+            }
+        }
+    }
+    if (windows.isEmpty()) {
         return false;
+    }
     QQuickWindow *target = nullptr;
-    for (QWaylandOutput *output : m_compositor->outputs()) {
-        auto *window = qobject_cast<QQuickWindow *>(output->window());
+    for (QQuickWindow *window : windows) {
         if (!window || !window->isVisible())
             continue;
         if (!target)
@@ -788,12 +797,8 @@ bool InputDeviceManager::processLibinputKeyEvent(quint32 linuxScanCode, bool pre
     const quint32 xkbKeycode = linuxScanCodeToXkbKeycode(linuxScanCode);
     const int qtKey = translateLinuxKeyToQtKey(linuxScanCode);
 
-    if (QWaylandSeat *seat = targetSeat()) {
-        if (pressed) {
-            seat->sendKeyPressEvent(linuxScanCode);
-        } else {
-            seat->sendKeyReleaseEvent(linuxScanCode);
-        }
+    if (m_keyInjector) {
+        m_keyInjector(linuxScanCode, pressed);
     }
 
     ++m_dispatchedKeyEvents;
@@ -807,8 +812,8 @@ QPointF InputDeviceManager::processLibinputPointerMotion(qreal dx, qreal dy) {
     const qreal accelDy = dy * m_pointerAcceleration;
     const QPointF newPos = applyPointerMotionDelta(dx, dy);
 
-    if (auto *outMgr = OutputManagerService::instance()) {
-        outMgr->updateCursorPosition(newPos);
+    if (m_cursorObserver) {
+        m_cursorObserver(newPos);
     }
 
     dispatchPointerToScene(QEvent::MouseMove);
@@ -832,8 +837,8 @@ QPointF InputDeviceManager::processLibinputPointerMotionAbsolute(qreal normalize
 
     m_pointerPosition = clampPointerToBounds(QPointF(targetX, targetY), m_kmsDisplayBounds);
 
-    if (auto *outMgr = OutputManagerService::instance()) {
-        outMgr->updateCursorPosition(m_pointerPosition);
+    if (m_cursorObserver) {
+        m_cursorObserver(m_pointerPosition);
     }
 
     dispatchPointerToScene(QEvent::MouseMove);

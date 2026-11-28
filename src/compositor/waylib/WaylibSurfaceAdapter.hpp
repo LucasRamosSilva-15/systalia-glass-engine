@@ -9,8 +9,10 @@
 #include <QList>
 #include <QObject>
 #include <QPointer>
+#include <QRectF>
 #include <QString>
 #include <QStringList>
+#include <QVariantList>
 
 WAYLIB_SERVER_BEGIN_NAMESPACE
 class WOutput;
@@ -115,7 +117,20 @@ class WaylibSurfaceAdapter final : public QObject {
     Q_PROPERTY(QString activeTitle READ activeTitle NOTIFY activeSurfaceChanged)
     Q_PROPERTY(QString activeAppId READ activeAppId NOTIFY activeSurfaceChanged)
     Q_PROPERTY(QStringList activeAppIds READ activeAppIds NOTIFY surfacesChanged)
-    Q_PROPERTY(int maximizedRevision READ maximizedRevision NOTIFY maximizedStateChanged)
+    Q_PROPERTY(QVariantList orderedClientSurfaces READ orderedClientSurfaces NOTIFY surfacesChanged)
+    Q_PROPERTY(bool hasMaximizedWindowInActiveWorkspace READ hasMaximizedWindowInActiveWorkspace NOTIFY maximizedStateChanged)
+    Q_PROPERTY(bool filesWindowOpen READ filesWindowOpen NOTIFY internalWindowsChanged)
+    Q_PROPERTY(bool filesWindowMaximized READ filesWindowMaximized NOTIFY internalWindowsChanged)
+    Q_PROPERTY(int filesWindowWorkspace READ filesWindowWorkspace NOTIFY internalWindowsChanged)
+    Q_PROPERTY(QRectF filesWindowGeometry READ filesWindowGeometry NOTIFY internalWindowsChanged)
+    Q_PROPERTY(QRectF filesWindowRestoreGeometry READ filesWindowRestoreGeometry NOTIFY internalWindowsChanged)
+    Q_PROPERTY(int filesWindowZOrder READ filesWindowZOrder NOTIFY internalWindowsChanged)
+    Q_PROPERTY(bool materialWindowOpen READ materialWindowOpen NOTIFY internalWindowsChanged)
+    Q_PROPERTY(bool materialWindowMaximized READ materialWindowMaximized NOTIFY internalWindowsChanged)
+    Q_PROPERTY(int materialWindowWorkspace READ materialWindowWorkspace NOTIFY internalWindowsChanged)
+    Q_PROPERTY(QRectF materialWindowGeometry READ materialWindowGeometry NOTIFY internalWindowsChanged)
+    Q_PROPERTY(QRectF materialWindowRestoreGeometry READ materialWindowRestoreGeometry NOTIFY internalWindowsChanged)
+    Q_PROPERTY(int materialWindowZOrder READ materialWindowZOrder NOTIFY internalWindowsChanged)
 
 public:
     explicit WaylibSurfaceAdapter(QObject *parent = nullptr);
@@ -160,10 +175,35 @@ public:
         int workspaceIndex,
         WAYLIB_SERVER_NAMESPACE::WXdgToplevelSurface *exclude = nullptr) const;
     Q_INVOKABLE bool hasMaximizedSurfaceInWorkspace(int workspaceIndex) const;
-    [[nodiscard]] int maximizedRevision() const noexcept { return m_maximizedRevision; }
+    [[nodiscard]] bool hasMaximizedWindowInActiveWorkspace() const;
+    [[nodiscard]] QVariantList orderedClientSurfaces() const;
     Q_INVOKABLE bool isMinimized(WAYLIB_SERVER_NAMESPACE::WXdgToplevelSurface *surface) const;
     Q_INVOKABLE bool isMaximized(WAYLIB_SERVER_NAMESPACE::WXdgToplevelSurface *surface) const;
     Q_INVOKABLE bool isSurfaceOpaque(WAYLIB_SERVER_NAMESPACE::WSurface *surface) const;
+
+    // Estado unificado C++ para janelas internas (files / material)
+    [[nodiscard]] bool filesWindowOpen() const noexcept { return m_filesWindow.open; }
+    [[nodiscard]] bool filesWindowMaximized() const noexcept { return m_filesWindow.maximized; }
+    [[nodiscard]] int filesWindowWorkspace() const noexcept { return m_filesWindow.workspaceIndex; }
+    [[nodiscard]] QRectF filesWindowGeometry() const noexcept { return m_filesWindow.geometry; }
+    [[nodiscard]] QRectF filesWindowRestoreGeometry() const noexcept { return m_filesWindow.restoreGeometry; }
+    [[nodiscard]] int filesWindowZOrder() const noexcept { return m_filesWindow.zOrder; }
+
+    [[nodiscard]] bool materialWindowOpen() const noexcept { return m_materialWindow.open; }
+    [[nodiscard]] bool materialWindowMaximized() const noexcept { return m_materialWindow.maximized; }
+    [[nodiscard]] int materialWindowWorkspace() const noexcept { return m_materialWindow.workspaceIndex; }
+    [[nodiscard]] QRectF materialWindowGeometry() const noexcept { return m_materialWindow.geometry; }
+    [[nodiscard]] QRectF materialWindowRestoreGeometry() const noexcept { return m_materialWindow.restoreGeometry; }
+    [[nodiscard]] int materialWindowZOrder() const noexcept { return m_materialWindow.zOrder; }
+
+    Q_INVOKABLE void initializeInternalWindows(qreal desktopWidth, qreal clientLayerWidth, qreal clientLayerHeight);
+    Q_INVOKABLE void raiseInternalWindow(const QString &key);
+    Q_INVOKABLE void minimizeInternalWindow(const QString &key);
+    Q_INVOKABLE void closeInternalWindow(const QString &key);
+    Q_INVOKABLE void toggleInternalWindowMaximized(const QString &key, qreal desktopWidth, qreal desktopHeight);
+    Q_INVOKABLE void setInternalWindowGeometry(const QString &key, const QRectF &rect);
+    Q_INVOKABLE void setInternalWindowWorkspace(const QString &key, int workspaceIndex);
+    Q_INVOKABLE void updateDesktopSizeForInternalWindows(qreal desktopWidth, qreal desktopHeight);
 
 Q_SIGNALS:
     void surfaceAdded(WAYLIB_SERVER_NAMESPACE::WXdgToplevelSurface *surface);
@@ -178,6 +218,8 @@ Q_SIGNALS:
     void moveRequested(WAYLIB_SERVER_NAMESPACE::WXdgToplevelSurface *surface);
     void resizeRequested(WAYLIB_SERVER_NAMESPACE::WXdgToplevelSurface *surface, int edgeFlags);
     void maximizedStateChanged();
+    void internalWindowsChanged();
+    void internalWindowRaised(const QString &key);
 
 private:
     void onToplevelAdded(WAYLIB_SERVER_NAMESPACE::WXdgToplevelSurface *surface);
@@ -191,6 +233,18 @@ private:
     void syncSeatFocus(WAYLIB_SERVER_NAMESPACE::WXdgToplevelSurface *surface);
     void scheduleDisplayFlush();
 
+    struct InternalWindowState {
+        bool open = false;
+        bool maximized = false;
+        int workspaceIndex = 0;
+        int zOrder = 31;
+        QRectF geometry;
+        QRectF restoreGeometry;
+    };
+
+    InternalWindowState *internalStateForKey(const QString &key);
+    const InternalWindowState *internalStateForKey(const QString &key) const;
+
     WaylibSurfaceListModel *m_model = nullptr;
     WaylibPopupListModel *m_popupModel = nullptr;
     QPointer<WAYLIB_SERVER_NAMESPACE::WServer> m_server;
@@ -198,10 +252,11 @@ private:
     QPointer<WAYLIB_SERVER_NAMESPACE::WSeat> m_seat;
     QPointer<WaylibOutputAdapter> m_outputAdapter;
     QPointer<WAYLIB_SERVER_NAMESPACE::WXdgToplevelSurface> m_activeSurface;
+    InternalWindowState m_filesWindow{false, false, 0, 31, QRectF(48, 68, 701, 534), QRectF(48, 72, 701, 534)};
+    InternalWindowState m_materialWindow{false, false, 0, 32, QRectF(520, 68, 700, 534), QRectF(520, 72, 700, 534)};
     quint64 m_nextSurfaceId = 0;
     quint64 m_flushGeneration = 0;
     int m_nextZOrder = 0;
-    int m_maximizedRevision = 0;
 };
 
 } // namespace Systalia::Compositor::WaylibBackend

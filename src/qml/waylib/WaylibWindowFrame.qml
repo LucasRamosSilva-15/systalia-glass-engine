@@ -54,15 +54,12 @@ Item {
     property bool userSized: false
     property bool surfaceOpaque: false
 
-    property bool resizing: false
-    property bool clientInitiatedResizing: false
-    property int resizeEdges: 0
-    property bool resizeAnchored: false
-    property point resizeOrigin: Qt.point(0, 0)
-    property rect resizeStartRect: Qt.rect(0, 0, 480, 340)
-    property real fixedRight: 0
-    property real fixedBottom: 0
-    property size requestedClientSize: Qt.size(0, 0)
+    WaylibWindowController {
+        id: windowController
+    }
+    readonly property alias resizing: windowController.resizing
+    property alias clientInitiatedResizing: windowController.clientInitiatedResizing
+    readonly property alias requestedClientSize: windowController.requestedClientSize
 
     property real animatedWorkspaceOffsetX: (workspaceIndex - activeWorkspace) * desktopWidth
     Behavior on animatedWorkspaceOffsetX {
@@ -139,23 +136,7 @@ Item {
     }
 
     function cursorKeyForEdges(edges) {
-        const hasLeft = (edges & Qt.LeftEdge) !== 0
-        const hasRight = (edges & Qt.RightEdge) !== 0
-        const hasTop = (edges & Qt.TopEdge) !== 0
-        const hasBottom = (edges & Qt.BottomEdge) !== 0
-        if ((hasLeft && hasTop) || (hasRight && hasBottom)) {
-            return "resize-nwse"
-        }
-        if ((hasRight && hasTop) || (hasLeft && hasBottom)) {
-            return "resize-nesw"
-        }
-        if (hasLeft || hasRight) {
-            return "resize-ew"
-        }
-        if (hasTop || hasBottom) {
-            return "resize-ns"
-        }
-        return "default"
+        return windowController.cursorKeyForEdges(edges)
     }
 
     function beginResize(edges, parentPoint) {
@@ -164,104 +145,56 @@ Item {
         }
         frame.surfaceAdapter.activateSurface(frame.windowShellSurface)
         frame.surfaceAdapter.raiseSurface(frame.windowShellSurface)
-        frame.resizeEdges = edges
-        frame.resizeAnchored = true
-        frame.resizeOrigin = parentPoint
-        frame.resizeStartRect = Qt.rect(frame.normalX, frame.normalY, frame.normalWidth, frame.normalHeight)
-        frame.fixedRight = frame.normalX + frame.normalWidth
-        frame.fixedBottom = frame.normalY + frame.normalHeight
-        frame.requestedClientSize = Qt.size(
-            Math.max(240, Math.round(frame.normalWidth - 2 * frame.frameMargin)),
-            Math.max(160, Math.round(frame.normalHeight - frame.titleBarHeight - 2 * frame.frameMargin)))
-        frame.resizing = true
+        windowController.beginResize(edges, parentPoint,
+                                     Qt.rect(frame.normalX, frame.normalY, frame.normalWidth, frame.normalHeight),
+                                     frame.frameMargin, frame.titleBarHeight)
         if (frame.compositorAdapter) {
             frame.compositorAdapter.compositorCursorOverride = cursorKeyForEdges(edges)
         }
     }
 
     function updateResize(parentPoint) {
-        if (!frame.resizing || frame.isMaximized || !frame.windowShellSurface) {
+        if (!windowController.resizing || frame.isMaximized || !frame.windowShellSurface) {
             return
         }
-        const dx = parentPoint.x - frame.resizeOrigin.x
-        const dy = parentPoint.y - frame.resizeOrigin.y
-
-        const minClientW = Math.max(240, toplevelItem.minimumSize ? toplevelItem.minimumSize.width : 0)
-        const minClientH = Math.max(160, toplevelItem.minimumSize ? toplevelItem.minimumSize.height : 0)
-        const maxClientW = (toplevelItem.maximumSize && toplevelItem.maximumSize.width > 0)
-            ? Math.max(minClientW, toplevelItem.maximumSize.width) : 0
-        const maxClientH = (toplevelItem.maximumSize && toplevelItem.maximumSize.height > 0)
-            ? Math.max(minClientH, toplevelItem.maximumSize.height) : 0
-
-        const minFrameW = minClientW + 2 * frame.frameMargin
-        const minFrameH = minClientH + frame.titleBarHeight + 2 * frame.frameMargin
-        const maxFrameW = maxClientW > 0 ? (maxClientW + 2 * frame.frameMargin) : 100000
-        const maxFrameH = maxClientH > 0 ? (maxClientH + frame.titleBarHeight + 2 * frame.frameMargin) : 100000
-
-        let nextW = frame.resizeStartRect.width
-        let nextH = frame.resizeStartRect.height
-        if (frame.resizeEdges & Qt.LeftEdge) {
-            nextW = frame.resizeStartRect.width - dx
-        } else if (frame.resizeEdges & Qt.RightEdge) {
-            nextW = frame.resizeStartRect.width + dx
-        }
-        if (frame.resizeEdges & Qt.TopEdge) {
-            nextH = frame.resizeStartRect.height - dy
-        } else if (frame.resizeEdges & Qt.BottomEdge) {
-            nextH = frame.resizeStartRect.height + dy
-        }
-
-        nextW = Math.max(minFrameW, Math.min(Math.round(nextW), maxFrameW))
-        nextH = Math.max(minFrameH, Math.min(Math.round(nextH), maxFrameH))
-
-        let nextX = frame.resizeStartRect.x
-        let nextY = frame.resizeStartRect.y
-        if (frame.resizeEdges & Qt.LeftEdge) {
-            nextX = frame.fixedRight - nextW
-        }
-        if (frame.resizeEdges & Qt.TopEdge) {
-            nextY = frame.fixedBottom - nextH
-        }
-
+        const prevSize = windowController.requestedClientSize
+        const minSz = Qt.size(toplevelItem.minimumSize ? toplevelItem.minimumSize.width : 0,
+                              toplevelItem.minimumSize ? toplevelItem.minimumSize.height : 0)
+        const maxSz = Qt.size(toplevelItem.maximumSize ? toplevelItem.maximumSize.width : 0,
+                              toplevelItem.maximumSize ? toplevelItem.maximumSize.height : 0)
+        const nextRect = windowController.updateResize(parentPoint, minSz, maxSz,
+                                                       frame.frameMargin, frame.titleBarHeight)
         frame.userSized = true
-        frame.normalX = nextX
-        frame.normalY = nextY
-        frame.normalWidth = nextW
-        frame.normalHeight = nextH
+        frame.normalX = nextRect.x
+        frame.normalY = nextRect.y
+        frame.normalWidth = nextRect.width
+        frame.normalHeight = nextRect.height
 
-        const clientW = Math.max(minClientW, Math.round(nextW - 2 * frame.frameMargin))
-        const clientH = Math.max(minClientH, Math.round(nextH - frame.titleBarHeight - 2 * frame.frameMargin))
-        if (clientW !== frame.requestedClientSize.width || clientH !== frame.requestedClientSize.height) {
-            frame.requestedClientSize = Qt.size(clientW, clientH)
+        const nextClient = windowController.requestedClientSize
+        if (nextClient.width !== prevSize.width || nextClient.height !== prevSize.height) {
             if (typeof LiquidTiling === "undefined" || !LiquidTiling
                     || LiquidTiling.shouldDispatchInteractiveResize(true)) {
-                frame.surfaceAdapter.resizeSurface(frame.windowShellSurface, clientW, clientH)
+                frame.surfaceAdapter.resizeSurface(frame.windowShellSurface, nextClient.width, nextClient.height)
             }
         }
     }
 
     function finishResize() {
-        if (!frame.resizing) {
+        if (!windowController.resizing) {
             return
         }
-        frame.resizing = false
-        frame.clientInitiatedResizing = false
+        const finalSize = windowController.finishResize()
         if (frame.compositorAdapter) {
             frame.compositorAdapter.compositorCursorOverride = ""
         }
-        if (frame.windowShellSurface && frame.requestedClientSize.width > 0 && frame.requestedClientSize.height > 0) {
-            frame.surfaceAdapter.resizeSurface(frame.windowShellSurface,
-                                               frame.requestedClientSize.width,
-                                               frame.requestedClientSize.height)
+        if (frame.windowShellSurface && finalSize.width > 0 && finalSize.height > 0) {
+            frame.surfaceAdapter.resizeSurface(frame.windowShellSurface, finalSize.width, finalSize.height)
         }
     }
 
     function maximizedClientSize() {
-        const maxFrameW = Math.max(320, frame.desktopWidth - 16)
-        const maxFrameH = Math.max(220, frame.desktopHeight - 68)
-        return Qt.size(
-            Math.max(240, Math.round(maxFrameW - 2 * frame.frameMargin)),
-            Math.max(160, Math.round(maxFrameH - frame.titleBarHeight - 2 * frame.frameMargin)))
+        return windowController.maximizedClientSize(frame.desktopWidth, frame.desktopHeight,
+                                                    frame.frameMargin, frame.titleBarHeight)
     }
 
     function syncMaximizedSurface() {
@@ -455,15 +388,14 @@ Item {
             if (!pressed || frame.isMaximized) {
                 return
             }
-            const nextX = frame.normalX + (mouse.x - pressOffset.x)
-            const nextY = frame.normalY + (mouse.y - pressOffset.y)
-            const visibleKeepW = Math.min(120, frame.width * 0.3)
-            const minX = -frame.layerOriginX - frame.width + visibleKeepW
-            const maxX = frame.desktopWidth - frame.layerOriginX - visibleKeepW
-            const minY = -frame.layerOriginY
-            const maxY = frame.desktopHeight - frame.layerOriginY - Math.max(36, frame.titleBarHeight)
-            frame.normalX = Math.max(minX, Math.min(nextX, maxX))
-            frame.normalY = Math.max(minY, Math.min(nextY, maxY))
+            const clamped = windowController.clampFloatingPosition(
+                Qt.point(frame.normalX + (mouse.x - pressOffset.x), frame.normalY + (mouse.y - pressOffset.y)),
+                Qt.size(frame.width, frame.height),
+                Qt.size(frame.desktopWidth, frame.desktopHeight),
+                Qt.point(frame.layerOriginX, frame.layerOriginY),
+                frame.titleBarHeight)
+            frame.normalX = clamped.x
+            frame.normalY = clamped.y
         }
 
         onReleased: {

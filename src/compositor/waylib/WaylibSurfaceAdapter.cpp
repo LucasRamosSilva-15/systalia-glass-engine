@@ -1,5 +1,6 @@
 #include "WaylibSurfaceAdapter.hpp"
 #include "WaylibOutputAdapter.hpp"
+#include "WaylibWindowController.hpp"
 #include "WorkspaceManagerService.hpp"
 
 #include <woutput.h>
@@ -224,7 +225,12 @@ void WaylibPopupListModel::clearAll() {
 WaylibSurfaceAdapter::WaylibSurfaceAdapter(QObject *parent)
     : QObject(parent),
       m_model(new WaylibSurfaceListModel(this)),
-      m_popupModel(new WaylibPopupListModel(this)) {}
+      m_popupModel(new WaylibPopupListModel(this)) {
+    if (auto *wsMgr = WorkspaceManagerService::instance()) {
+        connect(wsMgr, &WorkspaceManagerService::currentWorkspaceChanged,
+                this, &WaylibSurfaceAdapter::maximizedStateChanged);
+    }
+}
 
 void WaylibSurfaceAdapter::attachXdgShell(WXdgShell *xdgShell) {
     if (m_xdgShell == xdgShell) {
@@ -315,7 +321,6 @@ void WaylibSurfaceAdapter::reset() {
     if (hadEntries) {
         m_model->clearAll();
         Q_EMIT surfacesChanged();
-        ++m_maximizedRevision;
         Q_EMIT maximizedStateChanged();
     }
     if (hadActive) {
@@ -468,7 +473,6 @@ void WaylibSurfaceAdapter::setSurfaceMaximized(WXdgToplevelSurface *surface,
     }
     scheduleDisplayFlush();
     m_model->notifyRowChanged(row, {WaylibSurfaceListModel::MaximizedRole});
-    ++m_maximizedRevision;
     Q_EMIT maximizedStateChanged();
     activateSurface(surface);
 }
@@ -484,7 +488,6 @@ void WaylibSurfaceAdapter::toggleMinimize(WXdgToplevelSurface *surface) {
     }
     entry->minimized = !entry->minimized;
     surface->setMinimize(entry->minimized);
-    ++m_maximizedRevision;
     Q_EMIT maximizedStateChanged();
 
     if (entry->minimized && m_activeSurface.data() == surface) {
@@ -610,7 +613,6 @@ void WaylibSurfaceAdapter::setSurfaceWorkspace(WXdgToplevelSurface *surface, int
         }
         entry->workspaceIndex = clamped;
         m_model->notifyRowChanged(row, {WaylibSurfaceListModel::WorkspaceIndexRole});
-        ++m_maximizedRevision;
         Q_EMIT maximizedStateChanged();
     }
 }
@@ -623,6 +625,190 @@ bool WaylibSurfaceAdapter::hasMaximizedSurfaceInWorkspace(int workspaceIndex) co
         }
     }
     return false;
+}
+
+bool WaylibSurfaceAdapter::hasMaximizedWindowInActiveWorkspace() const {
+    const int ws = WorkspaceManagerService::instance()
+                       ? WorkspaceManagerService::instance()->currentWorkspace()
+                       : 0;
+    if (m_filesWindow.open && m_filesWindow.maximized && m_filesWindow.workspaceIndex == ws) {
+        return true;
+    }
+    if (m_materialWindow.open && m_materialWindow.maximized && m_materialWindow.workspaceIndex == ws) {
+        return true;
+    }
+    return hasMaximizedSurfaceInWorkspace(ws);
+}
+
+QVariantList WaylibSurfaceAdapter::orderedClientSurfaces() const {
+    QList<const WaylibSurfaceListModel::Entry *> sorted;
+    const auto &entries = m_model->entries();
+    sorted.reserve(entries.size());
+    for (const auto &entry : entries) {
+        if (entry.shellSurface && !entry.minimized) {
+            sorted.append(&entry);
+        }
+    }
+    std::sort(sorted.begin(), sorted.end(), [](const auto *a, const auto *b) {
+        return a->zOrder < b->zOrder;
+    });
+    QVariantList result;
+    result.reserve(sorted.size());
+    for (const auto *entry : sorted) {
+        result.append(QVariant::fromValue(static_cast<QObject *>(entry->shellSurface.data())));
+    }
+    return result;
+}
+
+WaylibSurfaceAdapter::InternalWindowState *WaylibSurfaceAdapter::internalStateForKey(const QString &key) {
+    if (key == QLatin1String("files")) {
+        return &m_filesWindow;
+    }
+    if (key == QLatin1String("material")) {
+        return &m_materialWindow;
+    }
+    return nullptr;
+}
+
+const WaylibSurfaceAdapter::InternalWindowState *WaylibSurfaceAdapter::internalStateForKey(const QString &key) const {
+    if (key == QLatin1String("files")) {
+        return &m_filesWindow;
+    }
+    if (key == QLatin1String("material")) {
+        return &m_materialWindow;
+    }
+    return nullptr;
+}
+
+void WaylibSurfaceAdapter::initializeInternalWindows(qreal desktopWidth, qreal clientLayerWidth, qreal clientLayerHeight) {
+    const qreal filesW = std::min<qreal>(701.0, std::max<qreal>(520.0, clientLayerWidth - 16.0));
+    const qreal filesH = std::min<qreal>(534.0, std::max<qreal>(400.0, clientLayerHeight - 16.0));
+    const qreal filesX = std::max<qreal>(8.0, std::min<qreal>(48.0, desktopWidth - filesW - 16.0));
+    m_filesWindow.geometry = QRectF(filesX, 68.0, filesW, filesH);
+    m_filesWindow.restoreGeometry = m_filesWindow.geometry;
+
+    const qreal matW = std::min<qreal>(700.0, std::max<qreal>(520.0, clientLayerWidth - 16.0));
+    const qreal matH = std::min<qreal>(534.0, std::max<qreal>(400.0, clientLayerHeight - 16.0));
+    const qreal matX = std::max<qreal>(8.0, desktopWidth - matW - 32.0);
+    m_materialWindow.geometry = QRectF(matX, 68.0, matW, matH);
+    m_materialWindow.restoreGeometry = m_materialWindow.geometry;
+
+    Q_EMIT internalWindowsChanged();
+}
+
+void WaylibSurfaceAdapter::raiseInternalWindow(const QString &key) {
+    InternalWindowState *state = internalStateForKey(key);
+    if (!state) {
+        return;
+    }
+    if (auto *wsMgr = WorkspaceManagerService::instance()) {
+        wsMgr->switchToWorkspace(state->workspaceIndex);
+    }
+    state->open = true;
+    if (key == QLatin1String("files")) {
+        m_filesWindow.zOrder = 32;
+        m_materialWindow.zOrder = 31;
+    } else {
+        m_materialWindow.zOrder = 32;
+        m_filesWindow.zOrder = 31;
+    }
+    Q_EMIT internalWindowsChanged();
+    Q_EMIT maximizedStateChanged();
+    Q_EMIT internalWindowRaised(key);
+}
+
+void WaylibSurfaceAdapter::minimizeInternalWindow(const QString &key) {
+    InternalWindowState *state = internalStateForKey(key);
+    if (!state) {
+        return;
+    }
+    state->open = false;
+    Q_EMIT internalWindowsChanged();
+    Q_EMIT maximizedStateChanged();
+}
+
+void WaylibSurfaceAdapter::closeInternalWindow(const QString &key) {
+    InternalWindowState *state = internalStateForKey(key);
+    if (!state) {
+        return;
+    }
+    if (state->maximized) {
+        state->geometry = state->restoreGeometry;
+        state->maximized = false;
+    }
+    state->open = false;
+    Q_EMIT internalWindowsChanged();
+    Q_EMIT maximizedStateChanged();
+}
+
+void WaylibSurfaceAdapter::toggleInternalWindowMaximized(const QString &key, qreal desktopWidth, qreal desktopHeight) {
+    InternalWindowState *state = internalStateForKey(key);
+    if (!state) {
+        return;
+    }
+    if (state->maximized) {
+        state->geometry = state->restoreGeometry;
+        state->maximized = false;
+        Q_EMIT internalWindowsChanged();
+        Q_EMIT maximizedStateChanged();
+        return;
+    }
+    state->restoreGeometry = state->geometry;
+    const QRectF bounds = WaylibWindowController::computeMaximizedBounds(desktopWidth, desktopHeight);
+    state->geometry = QRectF(bounds.x(),
+                             bounds.y(),
+                             std::max<qreal>(520.0, bounds.width()),
+                             std::max<qreal>(400.0, bounds.height()));
+    state->maximized = true;
+    raiseInternalWindow(key);
+}
+
+void WaylibSurfaceAdapter::setInternalWindowGeometry(const QString &key, const QRectF &rect) {
+    InternalWindowState *state = internalStateForKey(key);
+    if (!state || state->geometry == rect) {
+        return;
+    }
+    state->geometry = rect;
+    if (!state->maximized) {
+        state->restoreGeometry = rect;
+    }
+    Q_EMIT internalWindowsChanged();
+}
+
+void WaylibSurfaceAdapter::setInternalWindowWorkspace(const QString &key, int workspaceIndex) {
+    InternalWindowState *state = internalStateForKey(key);
+    if (!state) {
+        return;
+    }
+    const int totalWs = WorkspaceManagerService::instance()
+                            ? WorkspaceManagerService::instance()->totalWorkspaces()
+                            : WorkspaceManagerService::kDefaultTotalWorkspaces;
+    const int clamped = qBound(0, workspaceIndex, qMax(0, totalWs - 1));
+    if (state->workspaceIndex != clamped) {
+        state->workspaceIndex = clamped;
+        Q_EMIT internalWindowsChanged();
+        Q_EMIT maximizedStateChanged();
+    }
+}
+
+void WaylibSurfaceAdapter::updateDesktopSizeForInternalWindows(qreal desktopWidth, qreal desktopHeight) {
+    const QRectF bounds = WaylibWindowController::computeMaximizedBounds(desktopWidth, desktopHeight);
+    const QRectF maxRect(bounds.x(),
+                         bounds.y(),
+                         std::max<qreal>(520.0, bounds.width()),
+                         std::max<qreal>(400.0, bounds.height()));
+    bool changed = false;
+    if (m_filesWindow.maximized && m_filesWindow.geometry != maxRect) {
+        m_filesWindow.geometry = maxRect;
+        changed = true;
+    }
+    if (m_materialWindow.maximized && m_materialWindow.geometry != maxRect) {
+        m_materialWindow.geometry = maxRect;
+        changed = true;
+    }
+    if (changed) {
+        Q_EMIT internalWindowsChanged();
+    }
 }
 
 bool WaylibSurfaceAdapter::isMinimized(WXdgToplevelSurface *surface) const {
@@ -719,7 +905,6 @@ void WaylibSurfaceAdapter::onToplevelAdded(WXdgToplevelSurface *surface) {
         if (auto *entryPtr = m_model->entryAt(row)) {
             entryPtr->maximized = safeSurface->isMaximized();
             m_model->notifyRowChanged(row, {WaylibSurfaceListModel::MaximizedRole});
-            ++m_maximizedRevision;
             Q_EMIT maximizedStateChanged();
         }
     });
@@ -732,7 +917,6 @@ void WaylibSurfaceAdapter::onToplevelAdded(WXdgToplevelSurface *surface) {
         if (auto *entryPtr = m_model->entryAt(row)) {
             entryPtr->minimized = safeSurface->isMinimized();
             m_model->notifyRowChanged(row, {WaylibSurfaceListModel::MinimizedRole});
-            ++m_maximizedRevision;
             Q_EMIT maximizedStateChanged();
         }
     });
@@ -877,7 +1061,6 @@ void WaylibSurfaceAdapter::removeSurfaceInternal(WXdgToplevelSurface *surface, b
 
     const bool wasActive = (m_activeSurface.data() == surface);
     m_model->removeRowAt(row);
-    ++m_maximizedRevision;
     Q_EMIT maximizedStateChanged();
 
     if (wasActive) {
