@@ -82,6 +82,17 @@ void WaylibOutputAdapter::reset() {
         m_primaryOutputSize = QSize();
         Q_EMIT primaryOutputSizeChanged(m_primaryOutputSize);
     }
+    if (!qFuzzyCompare(m_primaryOutputScale, 1.0)) {
+        m_primaryOutputScale = 1.0;
+        Q_EMIT primaryOutputScaleChanged(m_primaryOutputScale);
+    }
+}
+
+qreal WaylibOutputAdapter::outputScale(WOutput *output) const {
+    if (!output || output->scale() <= 0.0) {
+        return 1.0;
+    }
+    return output->scale();
 }
 
 bool WaylibOutputAdapter::requestOutputResize(int width, int height) {
@@ -247,6 +258,11 @@ void WaylibOutputAdapter::syncPrimaryOutputSize() {
     WOutput *primary = primaryOutput();
     if (!primary) {
         return;
+    }
+    const qreal scale = outputScale(primary);
+    if (!qFuzzyCompare(m_primaryOutputScale, scale)) {
+        m_primaryOutputScale = scale;
+        Q_EMIT primaryOutputScaleChanged(scale);
     }
     const QSize logicalSize = primary->effectiveSize();
     if (!logicalSize.isValid() || logicalSize.isEmpty()) {

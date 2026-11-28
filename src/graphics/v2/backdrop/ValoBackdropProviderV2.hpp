@@ -35,6 +35,7 @@ class ValoBackdropProviderV2 : public QObject {
     Q_PROPERTY(int blurProfile READ blurProfileInt WRITE setBlurProfileInt NOTIFY blurProfileChanged)
 
 public:
+    struct SharedBlurEntry;
     explicit ValoBackdropProviderV2(QObject *parent = nullptr);
     ~ValoBackdropProviderV2() override;
 
@@ -58,6 +59,8 @@ public:
     bool isDirty() const noexcept { return m_isDirty; }
     // Diagnostic state; no texture readback or GUI-thread QRhi access.
     int executedPasses() const noexcept { return m_executedPasses; }
+    quint64 sharedCacheHits() const noexcept { return m_sharedCacheHits; }
+    static std::size_t activeSharedPipelines();
     QString blurStatus() const {
         switch (m_status.load()) {
         case 0: return QStringLiteral("bypass");
@@ -82,7 +85,7 @@ public:
     /**
      * @brief Gera imagem de backdrop sintético com padrão calibrado de teste.
      */
-    static QImage createSyntheticBackdrop(const QSize &size);
+    static QImage createSyntheticBackdrop(const QSize &size, qreal dpr = 1.0);
 
     void releaseResources();
     void attachToWindow(QQuickWindow *window);
@@ -109,10 +112,12 @@ private:
     QSize m_lastSourceSize;
     QSGTexture *m_fallbackTexture = nullptr;
     QSGTexture *m_qsgBlurredTexture = nullptr;
+    std::shared_ptr<SharedBlurEntry> m_sharedBlur;
     std::unique_ptr<ValoGpuBlurPipelineV2> m_gpuBlurPipeline;
     QPointer<QQuickWindow> m_resourceWindow;
     QThread *m_renderThread = nullptr;
     BlurProfile m_blurProfile = BlurProfile::Performance;
+    quint64 m_sharedCacheHits = 0;
     std::atomic_bool m_isDirty{true};
     std::atomic_int m_status{1};
     std::atomic_int m_executedPasses{0};

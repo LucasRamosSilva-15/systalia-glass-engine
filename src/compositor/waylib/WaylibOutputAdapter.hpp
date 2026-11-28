@@ -31,6 +31,7 @@ class WaylibOutputAdapter final : public QObject {
     Q_PROPERTY(WAYLIB_SERVER_NAMESPACE::WQuickOutputLayout *outputLayout READ outputLayout CONSTANT)
     Q_PROPERTY(int outputCount READ outputCount NOTIFY outputCountChanged)
     Q_PROPERTY(QSize primaryOutputSize READ primaryOutputSize NOTIFY primaryOutputSizeChanged)
+    Q_PROPERTY(qreal primaryOutputScale READ primaryOutputScale NOTIFY primaryOutputScaleChanged)
     Q_PROPERTY(WAYLIB_SERVER_NAMESPACE::WOutput *primaryOutput READ primaryOutput NOTIFY outputCountChanged)
 
 public:
@@ -50,6 +51,7 @@ public:
     }
     [[nodiscard]] int outputCount() const noexcept { return m_outputs.size(); }
     [[nodiscard]] QSize primaryOutputSize() const noexcept { return m_primaryOutputSize; }
+    [[nodiscard]] qreal primaryOutputScale() const noexcept { return m_primaryOutputScale; }
     [[nodiscard]] WAYLIB_SERVER_NAMESPACE::WOutput *primaryOutput() const noexcept {
         for (const auto &out : m_outputs) {
             if (out) {
@@ -59,6 +61,7 @@ public:
         return nullptr;
     }
 
+    Q_INVOKABLE qreal outputScale(WAYLIB_SERVER_NAMESPACE::WOutput *output) const;
     Q_INVOKABLE bool requestOutputResize(int width, int height);
 
 Q_SIGNALS:
@@ -67,6 +70,7 @@ Q_SIGNALS:
     void outputRemoved(const QString &name);
     void outputCountChanged();
     void primaryOutputSizeChanged(const QSize &size);
+    void primaryOutputScaleChanged(qreal scale);
 
 private:
     struct RequestStateListener {
@@ -91,6 +95,7 @@ private:
     QList<QPointer<WAYLIB_SERVER_NAMESPACE::WOutput>> m_outputs;
     QHash<WAYLIB_SERVER_NAMESPACE::WOutput *, RequestStateListener *> m_requestListeners;
     QSize m_primaryOutputSize;
+    qreal m_primaryOutputScale = 1.0;
     bool m_windowConnected = false;
 };
 

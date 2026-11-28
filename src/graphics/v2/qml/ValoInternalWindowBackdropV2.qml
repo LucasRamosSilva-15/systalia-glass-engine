@@ -10,6 +10,7 @@ Item {
     property bool enabledForWorkspace: true
     property bool externalClientsPresent: false
     property real mappingRevision: 0
+    property real devicePixelRatio: Screen.devicePixelRatio
     readonly property bool eligible: enabledForWorkspace && !externalClientsPresent && firstWindow && secondWindow
         && firstWindow.visible && secondWindow.visible
         && firstWindow.parent === secondWindow.parent
@@ -54,8 +55,8 @@ Item {
             sourceRect: Qt.rect(-root.rearPosition.x, -root.rearPosition.y, root.width, root.height)
             opacity: root.rearWindow ? root.rearWindow.opacity : 1
             sourceItem: root.compositeAvailable ? root.rearWindow : null
-            textureSize: Qt.size(Math.max(1, width * Screen.devicePixelRatio),
-                                 Math.max(1, height * Screen.devicePixelRatio))
+            textureSize: Qt.size(Math.max(1, Math.round(width * Math.max(1.0, root.devicePixelRatio))),
+                                 Math.max(1, Math.round(height * Math.max(1.0, root.devicePixelRatio))))
             live: root.compositeAvailable
             recursive: false
             hideSource: false
@@ -66,8 +67,8 @@ Item {
         objectName: "internalPairBackdropCaptureV2"
         anchors.fill: parent
         sourceItem: root.compositeAvailable ? composition : null
-        textureSize: Qt.size(Math.max(1, width * Screen.devicePixelRatio),
-                             Math.max(1, height * Screen.devicePixelRatio))
+        textureSize: Qt.size(Math.max(1, Math.round(width * Math.max(1.0, root.devicePixelRatio))),
+                             Math.max(1, Math.round(height * Math.max(1.0, root.devicePixelRatio))))
         live: root.compositeAvailable
         recursive: false
         hideSource: false

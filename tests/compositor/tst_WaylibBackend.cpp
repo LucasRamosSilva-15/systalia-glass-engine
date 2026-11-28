@@ -469,6 +469,21 @@ void tst_WaylibBackend::headlessAndMultiWindowValoShellLifecycle() {
         QCOMPARE(dockCheck->property("surfaceOpacity").toReal(), Systalia::ValoTokens::opacityGlassDock);
         QCOMPARE(filesCheck->property("surfaceOpacity").toReal(), Systalia::ValoTokens::opacityGlassInternalWindow);
         QCOMPARE(matCheck->property("surfaceOpacity").toReal(), Systalia::ValoTokens::opacityGlassInternalWindow);
+
+        // ARQ-05: 0 clientes abertos -> 0 estágios alocados em clientBackdropPool
+        QCOMPARE(rootObj->property("neededClientBackdropStages").toInt(), 0);
+
+        // ARQ-11: primaryOutputScale e devicePixelRatio fracionário em ValoInternalWindowBackdropV2
+        QVERIFY(adapter.outputAdapter()->primaryOutputScale() > 0.0);
+        auto *internalBackdrop = renderWindow->findChild<QQuickItem *>(QStringLiteral("waylibInternalWindowBackdropV2"));
+        QVERIFY(internalBackdrop != nullptr);
+        const qreal origDpr = internalBackdrop->property("devicePixelRatio").toReal();
+        internalBackdrop->setProperty("devicePixelRatio", 1.5);
+        auto *pairGrab = internalBackdrop->findChild<QQuickItem *>(QStringLiteral("internalPairBackdropCaptureV2"));
+        QVERIFY(pairGrab != nullptr);
+        QCOMPARE(pairGrab->property("textureSize").toSize(),
+                 QSize(qRound(internalBackdrop->width() * 1.5), qRound(internalBackdrop->height() * 1.5)));
+        internalBackdrop->setProperty("devicePixelRatio", origDpr);
     }
 
     // 3. Múltiplas janelas simultâneas (Cliente A + Cliente B): foco, z-order, TopBar, Dock, fechar
@@ -495,6 +510,7 @@ void tst_WaylibBackend::headlessAndMultiWindowValoShellLifecycle() {
 
     auto *surfA = surfaceAdapter->activeSurface();
     QVERIFY(surfA != nullptr);
+    QTRY_COMPARE(rootObj->property("neededClientBackdropStages").toInt(), 0);
 
     startClient(clientB, QStringLiteral("Window Beta"), QStringLiteral("org.systalia.beta"));
     QVERIFY2(clientB.waitForStarted(3000), qPrintable(clientB.errorString()));
@@ -512,6 +528,7 @@ void tst_WaylibBackend::headlessAndMultiWindowValoShellLifecycle() {
         return findToplevelItemInLayer(clientLayer, surfA) != nullptr
                && findToplevelItemInLayer(clientLayer, surfB) != nullptr;
     }, 3000));
+    QTRY_COMPARE(rootObj->property("neededClientBackdropStages").toInt(), 1);
 
     // Cliente B deve estar focado e acima de A no z-order; TopBar mantém apenas branding limpo
     QVERIFY(surfB->isActivated());

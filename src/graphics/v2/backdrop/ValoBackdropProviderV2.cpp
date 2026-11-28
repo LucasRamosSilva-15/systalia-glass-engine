@@ -4,13 +4,90 @@
 #include <QLinearGradient>
 #include <rhi/qrhi.h>
 #include <utility>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QThread>
 #include <QRunnable>
 #include <QScopedValueRollback>
 
 namespace Systalia::Gfx::V2 {
 
+struct ValoBackdropProviderV2::SharedBlurEntry {
+    std::unique_ptr<ValoGpuBlurPipelineV2> pipeline = std::make_unique<ValoGpuBlurPipelineV2>();
+    QRhiTexture *lastSourceTexture = nullptr;
+    QRhiTexture *outputTexture = nullptr;
+    QMetaObject::Connection afterRenderingConn;
+    bool executedInCurrentFrame = false;
+
+    ~SharedBlurEntry() {
+        if (afterRenderingConn) {
+            QObject::disconnect(afterRenderingConn);
+        }
+    }
+};
+
 namespace {
+
+struct SharedBlurKey {
+    QRhi *rhi = nullptr;
+    const QQuickItem *source = nullptr;
+    int profile = 0;
+    QSize sourceSize;
+
+    bool operator==(const SharedBlurKey &other) const noexcept = default;
+};
+
+size_t qHash(const SharedBlurKey &key, size_t seed = 0) noexcept {
+    return qHashMulti(seed, key.rhi, key.source, key.profile,
+                      key.sourceSize.width(), key.sourceSize.height());
+}
+
+QMutex &sharedBlurCacheMutex() {
+    static QMutex s_mutex;
+    return s_mutex;
+}
+
+QHash<SharedBlurKey, std::weak_ptr<ValoBackdropProviderV2::SharedBlurEntry>> &sharedBlurCache() {
+    static QHash<SharedBlurKey, std::weak_ptr<ValoBackdropProviderV2::SharedBlurEntry>> s_cache;
+    return s_cache;
+}
+
+std::shared_ptr<ValoBackdropProviderV2::SharedBlurEntry> acquireSharedBlurEntry(
+    QRhi *rhi, QQuickItem *source, int profile, const QSize &sourceSize, QQuickWindow *window)
+{
+    const SharedBlurKey key{rhi, source, profile, sourceSize};
+    QMutexLocker lock(&sharedBlurCacheMutex());
+    auto &cache = sharedBlurCache();
+
+    // Prune expired weak entries opportunistically.
+    for (auto it = cache.begin(); it != cache.end();) {
+        if (it.value().expired()) {
+            it = cache.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    if (auto existing = cache.value(key).lock()) {
+        return existing;
+    }
+
+    auto created = std::make_shared<ValoBackdropProviderV2::SharedBlurEntry>();
+    if (window) {
+        std::weak_ptr<ValoBackdropProviderV2::SharedBlurEntry> weak(created);
+        created->afterRenderingConn = QObject::connect(
+            window, &QQuickWindow::afterRendering, window,
+            [weak]() {
+                if (auto locked = weak.lock()) {
+                    locked->executedInCurrentFrame = false;
+                }
+            },
+            Qt::DirectConnection);
+    }
+    cache.insert(key, created);
+    return created;
+}
+
 class ValoRhiTextureWrapper : public QSGTexture {
 public:
     explicit ValoRhiTextureWrapper(QRhiTexture *tex) : m_tex(tex) {}
@@ -27,6 +104,21 @@ private:
     QRhiTexture *m_tex = nullptr;
 };
 } // namespace
+
+std::size_t ValoBackdropProviderV2::activeSharedPipelines() {
+    QMutexLocker lock(&sharedBlurCacheMutex());
+    std::size_t count = 0;
+    auto &cache = sharedBlurCache();
+    for (auto it = cache.begin(); it != cache.end();) {
+        if (it.value().expired()) {
+            it = cache.erase(it);
+        } else {
+            ++count;
+            ++it;
+        }
+    }
+    return count;
+}
 
 ValoBackdropProviderV2::ValoBackdropProviderV2(QObject *parent)
     : QObject(parent)
@@ -159,13 +251,14 @@ QSGTexture *ValoBackdropProviderV2::texture(QQuickWindow *window) {
         }
     }
 
-    // 2. Fallback / Teste Isolado: Textura sintética calibrada
+    // 2. Fallback / Teste Isolado: Textura sintética calibrada com DPR da janela
     qWarning("[SGE-BACKDROP-V2] ATENÇÃO: Recorrendo ao fallback sintético createSyntheticBackdrop (source=%p)", static_cast<void*>(m_source.data()));
     if (!m_fallbackTexture || m_isDirty) {
         delete std::exchange(m_fallbackTexture, nullptr);
 
-        const QSize size(std::max(window->width(), 100), std::max(window->height(), 100));
-        const QImage synthetic = createSyntheticBackdrop(size);
+        const QSize logicalSize(std::max(window->width(), 100), std::max(window->height(), 100));
+        const qreal dpr = std::max<qreal>(1.0, window->effectiveDevicePixelRatio());
+        const QImage synthetic = createSyntheticBackdrop(logicalSize, dpr);
         m_fallbackTexture = window->createTextureFromImage(synthetic, QQuickWindow::TextureIsOpaque);
         if (m_fallbackTexture) {
             m_fallbackTexture->setFiltering(QSGTexture::Linear);
@@ -178,8 +271,12 @@ QSGTexture *ValoBackdropProviderV2::texture(QQuickWindow *window) {
     return m_fallbackTexture;
 }
 
-QImage ValoBackdropProviderV2::createSyntheticBackdrop(const QSize &size) {
-    QImage img(size, QImage::Format_ARGB32_Premultiplied);
+QImage ValoBackdropProviderV2::createSyntheticBackdrop(const QSize &size, qreal dpr) {
+    const qreal safeDpr = std::max<qreal>(1.0, dpr);
+    const QSize pixelSize(std::max(1, qRound(size.width() * safeDpr)),
+                          std::max(1, qRound(size.height() * safeDpr)));
+    QImage img(pixelSize, QImage::Format_ARGB32_Premultiplied);
+    img.setDevicePixelRatio(safeDpr);
     QPainter p(&img);
     p.setRenderHint(QPainter::Antialiasing);
 
@@ -295,22 +392,43 @@ void ValoBackdropProviderV2::onBeforeRendering() {
     // failure the persistent wrapper must not retain a deleted pyramid texture.
     if (m_qsgBlurredTexture)
         static_cast<ValoRhiTextureWrapper *>(m_qsgBlurredTexture)->setTexture(rhiSrc);
-    if (!m_gpuBlurPipeline) {
-        m_gpuBlurPipeline = std::make_unique<ValoGpuBlurPipelineV2>();
+
+    QRhiTexture *outRhi = nullptr;
+    if (m_source) {
+        m_sharedBlur = acquireSharedBlurEntry(
+            rhi, m_source.data(), static_cast<int>(m_renderProfile), srcSize, m_resourceWindow);
+        if (m_sharedBlur->executedInCurrentFrame
+            && m_sharedBlur->lastSourceTexture == rhiSrc
+            && m_sharedBlur->outputTexture != nullptr) {
+            ++m_sharedCacheHits;
+            outRhi = m_sharedBlur->outputTexture;
+        } else {
+            if (!m_sharedBlur->pipeline->prepare(rhi, srcSize, m_renderProfile)) {
+                m_status = 3;
+                m_executedPasses = 0;
+                qWarning("[SGE-BLUR-V2] GPU blur unavailable: retaining an explicitly unfiltered source fallback.");
+                return;
+            }
+            m_sharedBlur->pipeline->execute(cb, rhiSrc, m_renderProfile);
+            outRhi = m_sharedBlur->pipeline->blurredTexture();
+            m_sharedBlur->outputTexture = outRhi;
+            m_sharedBlur->lastSourceTexture = rhiSrc;
+            m_sharedBlur->executedInCurrentFrame = true;
+        }
+    } else {
+        m_sharedBlur.reset();
+        if (!m_gpuBlurPipeline) {
+            m_gpuBlurPipeline = std::make_unique<ValoGpuBlurPipelineV2>();
+        }
+        if (!m_gpuBlurPipeline->prepare(rhi, srcSize, m_renderProfile)) {
+            m_status = 3;
+            m_executedPasses = 0;
+            qWarning("[SGE-BLUR-V2] GPU blur unavailable: retaining an explicitly unfiltered source fallback.");
+            return;
+        }
+        m_gpuBlurPipeline->execute(cb, rhiSrc, m_renderProfile);
+        outRhi = m_gpuBlurPipeline->blurredTexture();
     }
-
-    if (!m_gpuBlurPipeline->prepare(rhi, srcSize, m_renderProfile)) {
-        m_status = 3;
-        m_executedPasses = 0;
-        qWarning("[SGE-BLUR-V2] GPU blur unavailable: retaining an explicitly unfiltered source fallback.");
-        return;
-    }
-
-    // Executa os passes Dual-Kawase multipass com total segurança no estágio beforeRendering
-    // (após beginFrame(), mas antes do beginPass() da cena principal do Scene Graph)
-    m_gpuBlurPipeline->execute(cb, rhiSrc, m_renderProfile);
-
-    QRhiTexture *outRhi = m_gpuBlurPipeline->blurredTexture();
     static int s_blurLogCount = 0;
     if (s_blurLogCount < 5) {
         s_blurLogCount++;
@@ -385,20 +503,23 @@ void ValoBackdropProviderV2::releaseResources() {
     auto *wrapper = std::exchange(m_qsgBlurredTexture, nullptr);
     auto *fallback = std::exchange(m_fallbackTexture, nullptr);
     auto pipeline = std::move(m_gpuBlurPipeline);
+    auto sharedBlur = std::move(m_sharedBlur);
     // A QML provider may be destroyed on the GUI thread with a live scene graph.
     // QRhi/QSG resources must be disposed on the owning render thread.
     if (resourceWindow && m_renderThread != QThread::currentThread()) {
         resourceWindow->scheduleRenderJob(QRunnable::create(
-            [wrapper, fallback, pipeline = std::move(pipeline)]() mutable {
+            [wrapper, fallback, pipeline = std::move(pipeline), sharedBlur = std::move(sharedBlur)]() mutable {
                 delete wrapper;
                 delete fallback;
                 pipeline.reset();
+                sharedBlur.reset();
             }), QQuickWindow::AfterRenderingStage);
         resourceWindow->update();
     } else {
         delete wrapper;
         delete fallback;
         pipeline.reset();
+        sharedBlur.reset();
     }
     m_renderThread = nullptr;
     m_renderUpstream = nullptr;

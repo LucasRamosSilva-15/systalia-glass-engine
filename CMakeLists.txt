@@ -17,6 +17,7 @@ add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Werror>")
 
 include(cmake/SgeTokens.cmake)
 include(cmake/SgeShaders.cmake)
+include(cmake/SgeGraphicsV2.cmake)
 include(cmake/SgeCore.cmake)
 include(cmake/SgeDrmPoc.cmake)
 include(cmake/SgeQml.cmake)

@@ -16,6 +16,7 @@ Item {
     property int materialWindowWorkspace: 0
     property var orderedClientFrames: []
     readonly property int maxClientStages: 6
+    readonly property int neededClientBackdropStages: Math.min(Math.max(0, orderedClientFrames.length - 1), maxClientStages)
     readonly property bool hasMaximizedWindowInActiveWorkspace: {
         const ws = WorkspaceManager.currentWorkspace
         if (filesWindowMaximized && filesWindow.windowOpen && filesWindowWorkspace === ws) {
@@ -523,7 +524,7 @@ Item {
 
             Repeater {
                 id: clientStageRepeater
-                model: root.maxClientStages
+                model: root.neededClientBackdropStages
 
                 Item {
                     id: stageItem
@@ -605,6 +606,7 @@ Item {
             firstWindow: filesWindow
             secondWindow: materialWindow
             wallpaperSource: desktopBackdropSource
+            devicePixelRatio: renderWindow.devicePixelRatio
             enabledForWorkspace: true
             externalClientsPresent: false
         }

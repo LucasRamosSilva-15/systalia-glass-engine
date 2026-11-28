@@ -1,26 +1,5 @@
-# Biblioteca estática central com o motor óptico, compositor Wayland e serviços de sistema
+# Biblioteca estática central com o compositor Wayland e serviços de sistema (vinculada a sge_graphics_v2)
 qt_add_library(sge_core STATIC
-    src/graphics/shared/ValoStd140Matrix.hpp
-    src/graphics/shared/SystaliaClientClip.hpp
-    src/graphics/v2/core/SystaliaSurfacePropsV2.hpp
-    src/graphics/v2/geometry/ValoGeometryEngineV2.hpp
-    src/graphics/v2/geometry/ValoGeometryEngineV2.cpp
-    src/graphics/v2/geometry/ValoOrganicTransform.hpp
-    src/graphics/v2/geometry/ValoOrganicTransform.cpp
-    src/graphics/v2/core/ValoOpticalContext.hpp
-    src/graphics/v2/core/ValoOpticalContext.cpp
-    src/graphics/v2/materials/ValoGlassMaterialV2.hpp
-    src/graphics/v2/materials/ValoGlassMaterialV2.cpp
-    src/graphics/v2/materials/ValoGlassItemV2.hpp
-    src/graphics/v2/materials/ValoGlassItemV2.cpp
-    src/graphics/v2/backdrop/ValoBackdropProviderV2.hpp
-    src/graphics/v2/backdrop/ValoBackdropProviderV2.cpp
-    src/graphics/v2/blur/ValoBlurPipelineV2.hpp
-    src/graphics/v2/blur/ValoBlurPipelineV2.cpp
-    src/graphics/v2/blur/ValoGpuBlurPipelineV2.hpp
-    src/graphics/v2/blur/ValoGpuBlurPipelineV2.cpp
-    src/graphics/v2/shadows/ValoShadowItemV2.hpp
-    src/graphics/v2/shadows/ValoShadowItemV2.cpp
     src/compositor/surfaces/SystaliaSurfaceExtension.hpp
     src/compositor/surfaces/SystaliaSurfaceExtension.cpp
     src/compositor/core/SystaliaCompositor.hpp
@@ -81,6 +60,7 @@ target_include_directories(sge_core PUBLIC
 )
 
 target_link_libraries(sge_core PUBLIC
+    "$<LINK_LIBRARY:WHOLE_ARCHIVE,sge_graphics_v2>"
     Qt6::Core
     Qt6::Gui
     Qt6::GuiPrivate
