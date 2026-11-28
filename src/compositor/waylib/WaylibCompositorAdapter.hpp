@@ -65,24 +65,32 @@ public:
     };
     Q_ENUM(BackendMode)
 
-    struct DrmPreconditionResult {
-        bool allowed = false;
-        QString reason;
+    struct EnvironmentSnapshot {
+        bool hasWaylandDisplay = false;
+        bool hasX11Display = false;
+        QString sessionType; // ex.: "wayland", "x11", "tty"
+    };
+
+    struct DrmSessionSnapshot {
+        EnvironmentSnapshot env;
+        bool logindAvailable = false;
+        bool logindSessionActive = false;
+        bool logindHasSessionControl = false;
+        int virtualTerminal = 0;
+        bool hasDrmDevice = false;
     };
 
     static void registerQmlTypes();
     static QString cursorShapeKeyForQtShape(Qt::CursorShape shape);
     static QString cursorShapeKeyForWaylibShape(WAYLIB_SERVER_NAMESPACE::WGlobal::CursorShape shape);
+    [[nodiscard]] static EnvironmentSnapshot captureCurrentEnvironmentSnapshot();
+    [[nodiscard]] static DrmSessionSnapshot captureDrmSessionSnapshot(const LogindSessionService *logind);
     [[nodiscard]] static BackendMode resolveEffectiveBackendMode(
         BackendMode requested,
-        const QByteArray &waylandDisplay,
-        const QByteArray &x11Display) noexcept;
-    [[nodiscard]] static DrmPreconditionResult evaluateDrmPreconditions(
-        const QByteArray &waylandDisplay,
-        const QByteArray &x11Display,
-        bool hasActiveGraphicalSession,
-        bool logindSessionActive,
-        bool logindHasControl);
+        const EnvironmentSnapshot &env) noexcept;
+    [[nodiscard]] static bool evaluateDrmPreconditions(
+        const DrmSessionSnapshot &snapshot,
+        QString *reasonOut = nullptr);
 
     explicit WaylibCompositorAdapter(QObject *parent = nullptr);
     ~WaylibCompositorAdapter() override;

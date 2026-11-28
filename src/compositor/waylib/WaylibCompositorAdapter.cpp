@@ -28,7 +28,14 @@
 
 #include <wlr_all.h>
 extern "C" {
+#define static
+#include <wlr/backend/drm.h>
+#include <wlr/backend/headless.h>
+#include <wlr/backend/multi.h>
+#include <wlr/backend/session.h>
+#include <wlr/backend/wayland.h>
 #include <wlr/types/wlr_xdg_activation_v1.h>
+#undef static
 }
 
 #include <QDebug>
@@ -115,38 +122,66 @@ WaylibCompositorAdapter::~WaylibCompositorAdapter() {
     shutdown();
 }
 
+WaylibCompositorAdapter::EnvironmentSnapshot WaylibCompositorAdapter::captureCurrentEnvironmentSnapshot() {
+    EnvironmentSnapshot snap;
+    snap.hasWaylandDisplay = !qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY");
+    snap.hasX11Display = !qEnvironmentVariableIsEmpty("DISPLAY");
+    snap.sessionType = qEnvironmentVariable("XDG_SESSION_TYPE").trimmed().toLower();
+    return snap;
+}
+
+WaylibCompositorAdapter::DrmSessionSnapshot WaylibCompositorAdapter::captureDrmSessionSnapshot(
+    const LogindSessionService *logind) {
+    DrmSessionSnapshot snap;
+    snap.env = captureCurrentEnvironmentSnapshot();
+    snap.logindAvailable = (logind != nullptr);
+    snap.logindSessionActive = logind ? logind->isSessionActive() : false;
+    snap.logindHasSessionControl = logind ? logind->hasSessionControl() : false;
+    snap.virtualTerminal = qEnvironmentVariableIntValue("XDG_VTNR");
+    snap.hasDrmDevice = !InputDeviceManager::discoverPrimaryDrmDevice().isEmpty();
+    return snap;
+}
+
 WaylibCompositorAdapter::BackendMode WaylibCompositorAdapter::resolveEffectiveBackendMode(
     BackendMode requested,
-    const QByteArray &waylandDisplay,
-    const QByteArray &x11Display) noexcept {
+    const EnvironmentSnapshot &env) noexcept {
     if (requested != BackendMode::Auto) {
         return requested;
     }
-    if (!waylandDisplay.trimmed().isEmpty() || !x11Display.trimmed().isEmpty()) {
+    if (env.hasWaylandDisplay || env.hasX11Display) {
         return BackendMode::NestedWayland;
     }
     return BackendMode::DrmKms;
 }
 
-WaylibCompositorAdapter::DrmPreconditionResult WaylibCompositorAdapter::evaluateDrmPreconditions(
-    const QByteArray &waylandDisplay,
-    const QByteArray &x11Display,
-    bool hasActiveGraphicalSession,
-    bool logindSessionActive,
-    bool logindHasControl) {
-    if (!waylandDisplay.trimmed().isEmpty() || !x11Display.trimmed().isEmpty() || hasActiveGraphicalSession) {
-        return {
-            false,
-            QStringLiteral("Sessão gráfica ativa detectada (WAYLAND_DISPLAY/DISPLAY); execução DRM/KMS bare-metal bloqueada para evitar conflito de DRM master.")
-        };
+bool WaylibCompositorAdapter::evaluateDrmPreconditions(
+    const DrmSessionSnapshot &snapshot,
+    QString *reasonOut) {
+    if (snapshot.env.hasWaylandDisplay
+        || snapshot.env.hasX11Display
+        || snapshot.env.sessionType == QStringLiteral("wayland")
+        || snapshot.env.sessionType == QStringLiteral("x11")) {
+        if (reasonOut) {
+            *reasonOut = QStringLiteral("Sessão gráfica ativa detectada (WAYLAND_DISPLAY/DISPLAY/XDG_SESSION_TYPE); execução DRM/KMS bare-metal bloqueada para evitar conflito de DRM master.");
+        }
+        return false;
     }
-    if (!logindSessionActive || !logindHasControl) {
-        return {
-            false,
-            QStringLiteral("Sessão logind bare-metal inativa ou sem TakeControl; DRM/KMS não autorizado.")
-        };
+    if (!snapshot.logindAvailable || !snapshot.logindSessionActive || !snapshot.logindHasSessionControl) {
+        if (reasonOut) {
+            *reasonOut = QStringLiteral("Sessão logind bare-metal inativa ou sem TakeControl; DRM/KMS não autorizado.");
+        }
+        return false;
     }
-    return {true, QString()};
+    if (!snapshot.hasDrmDevice) {
+        if (reasonOut) {
+            *reasonOut = QStringLiteral("Nenhum dispositivo DRM (/dev/dri/card*) disponível para modo bare-metal.");
+        }
+        return false;
+    }
+    if (reasonOut) {
+        reasonOut->clear();
+    }
+    return true;
 }
 
 void WaylibCompositorAdapter::setRequestedBackendMode(BackendMode mode) {
@@ -188,31 +223,24 @@ bool WaylibCompositorAdapter::initialize(WOutputRenderWindow *window,
     }
 
     setRequestedBackendMode(mode);
-    const QByteArray hostWayland = qgetenv("WAYLAND_DISPLAY");
-    const QByteArray hostX11 = qgetenv("DISPLAY");
-    const BackendMode effectiveMode = resolveEffectiveBackendMode(mode, hostWayland, hostX11);
+    const EnvironmentSnapshot envSnap = captureCurrentEnvironmentSnapshot();
+    const BackendMode effectiveMode = resolveEffectiveBackendMode(mode, envSnap);
 
     if (effectiveMode == BackendMode::Headless) {
-        qputenv("WLR_BACKENDS", "headless");
         m_activeBackendKind = QStringLiteral("headless");
     } else if (effectiveMode == BackendMode::NestedWayland) {
-        if (hostWayland.trimmed().isEmpty()) {
+        if (!envSnap.hasWaylandDisplay) {
             m_lastError = QStringLiteral("WAYLAND_DISPLAY ausente para modo nested Wayland.");
             return false;
         }
-        qputenv("WLR_BACKENDS", "wayland");
         m_activeBackendKind = QStringLiteral("nested-wayland");
     } else {
-        const bool hasGraphical = !hostWayland.trimmed().isEmpty() || !hostX11.trimmed().isEmpty();
-        const bool logindActive = m_logindService && m_logindService->isSessionActive();
-        const bool logindControl = m_logindService && m_logindService->hasSessionControl();
-        const DrmPreconditionResult drmCheck = evaluateDrmPreconditions(
-            hostWayland, hostX11, hasGraphical, logindActive, logindControl);
-        if (!drmCheck.allowed) {
-            m_lastError = drmCheck.reason;
+        const DrmSessionSnapshot drmSnap = captureDrmSessionSnapshot(m_logindService.data());
+        QString reason;
+        if (!evaluateDrmPreconditions(drmSnap, &reason)) {
+            m_lastError = reason;
             return false;
         }
-        qputenv("WLR_BACKENDS", "drm,libinput");
         m_activeBackendKind = QStringLiteral("drm-kms");
     }
     Q_EMIT backendModeChanged();
@@ -226,11 +254,62 @@ bool WaylibCompositorAdapter::initialize(WOutputRenderWindow *window,
     }
     m_surfaceAdapter->attachXdgShell(m_xdgShell);
 
-    m_server->start();
+    {
+        struct ScopedWlrBackends {
+            bool hadPrev = qEnvironmentVariableIsSet("WLR_BACKENDS");
+            QByteArray prev = qgetenv("WLR_BACKENDS");
+            explicit ScopedWlrBackends(const char *val) { qputenv("WLR_BACKENDS", val); }
+            ~ScopedWlrBackends() {
+                if (hadPrev) {
+                    qputenv("WLR_BACKENDS", prev);
+                } else {
+                    qunsetenv("WLR_BACKENDS");
+                }
+            }
+        } scopedBackends(effectiveMode == BackendMode::Headless
+                             ? "headless"
+                             : (effectiveMode == BackendMode::NestedWayland ? "wayland" : "drm,libinput"));
+        m_server->start();
+    }
     if (!m_server->isRunning() || !m_server->handle() || !m_backend || !m_backend->handle()) {
         m_lastError = QStringLiteral("WServer::start() falhou ao criar wl_display/WBackend.");
         shutdown();
         return false;
+    }
+
+    // Substitui quaisquer child backends por criação explícita C++ sem qputenv("WLR_BACKENDS")
+    wl_event_loop *eventLoop = wl_display_get_event_loop(m_server->handle());
+    wlr_backend *explicitChildBackend = nullptr;
+    if (wlr_backend_is_multi(m_backend->handle())) {
+        QList<wlr_backend *> existingChildren;
+        wlr_multi_for_each_backend(
+            m_backend->handle(),
+            [](wlr_backend *sub, void *data) {
+                static_cast<QList<wlr_backend *> *>(data)->append(sub);
+            },
+            &existingChildren);
+        for (wlr_backend *sub : existingChildren) {
+            wlr_multi_backend_remove(m_backend->handle(), sub);
+            wlr_backend_destroy(sub);
+        }
+
+        if (effectiveMode == BackendMode::Headless) {
+            explicitChildBackend = wlr_headless_backend_create(eventLoop);
+        } else if (effectiveMode == BackendMode::NestedWayland) {
+            explicitChildBackend = wlr_wl_backend_create(eventLoop, nullptr);
+        } else {
+            // DrmKms aprovado em TTY bare-metal: sessão controlada via LogindSessionService
+            qInfo() << "[SGE-WAYLIB] Modo DrmKms autorizado por LogindSessionService.";
+        }
+        if ((effectiveMode == BackendMode::Headless || effectiveMode == BackendMode::NestedWayland)
+            && (!explicitChildBackend || !wlr_multi_backend_add(m_backend->handle(), explicitChildBackend))) {
+            if (explicitChildBackend) {
+                wlr_backend_destroy(explicitChildBackend);
+            }
+            m_lastError = QStringLiteral("Falha na criação explícita do backend wlroots em C++.");
+            shutdown();
+            return false;
+        }
     }
 
     m_socket = new WSocket(false, this);
@@ -296,6 +375,14 @@ bool WaylibCompositorAdapter::initialize(WOutputRenderWindow *window,
         m_lastError = QStringLiteral("wlr_backend_start() falhou.");
         shutdown();
         return false;
+    }
+
+    if (explicitChildBackend && m_outputAdapter && m_outputAdapter->outputCount() == 0) {
+        if (effectiveMode == BackendMode::Headless) {
+            wlr_headless_add_output(explicitChildBackend, 1280, 760);
+        } else if (effectiveMode == BackendMode::NestedWayland) {
+            wlr_wl_output_create(explicitChildBackend);
+        }
     }
 
     for (WInputDevice *postStartDevice : m_backend->inputDeviceList()) {

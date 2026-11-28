@@ -132,6 +132,17 @@ inline QQuickItem *findVisualChildByObjectName(QQuickItem *root, const QString &
     return nullptr;
 }
 
+inline int countVisualChildrenByObjectName(QQuickItem *root, const QString &name) {
+    if (!root) {
+        return 0;
+    }
+    int count = (root->objectName() == name) ? 1 : 0;
+    for (QQuickItem *child : root->childItems()) {
+        count += countVisualChildrenByObjectName(child, name);
+    }
+    return count;
+}
+
 class WaylibTestSession final {
 public:
     WaylibTestSession()

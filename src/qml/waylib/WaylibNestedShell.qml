@@ -331,6 +331,40 @@ Item {
             }
         }
 
+        // Superfícies declarativas para saídas secundárias hotplugged (multi-output)
+        Repeater {
+            id: secondaryOutputsRepeater
+            model: root.compositorAdapter && root.compositorAdapter.outputAdapter
+                   ? root.compositorAdapter.outputAdapter.outputModel
+                   : null
+
+            delegate: Item {
+                id: secondaryOutputSurface
+                objectName: "waylibSecondaryOutputSurface"
+                required property var output
+                required property string name
+                required property int outputWidth
+                required property int outputHeight
+                required property real outputScale
+                required property int outputX
+                required property int outputY
+                required property bool isPrimary
+
+                visible: !isPrimary
+                x: secondaryOutputSurface.outputX
+                y: secondaryOutputSurface.outputY
+                width: secondaryOutputSurface.outputWidth
+                height: secondaryOutputSurface.outputHeight
+                z: 5
+
+                Rectangle {
+                    anchors.fill: parent
+                    color: ValoTheme.primitiveNavy950
+                    visible: !secondaryOutputSurface.isPrimary
+                }
+            }
+        }
+
         // 1. Camada de conteúdo capturável (Wallpaper real + Janelas Wayland XDG)
         Item {
             id: desktopContentLayer

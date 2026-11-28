@@ -18,10 +18,73 @@ WAYLIB_SERVER_USE_NAMESPACE
 
 namespace Systalia::Compositor::WaylibBackend {
 
+WaylibOutputListModel::WaylibOutputListModel(QObject *parent)
+    : QAbstractListModel(parent) {}
+
+int WaylibOutputListModel::rowCount(const QModelIndex &parent) const {
+    return parent.isValid() ? 0 : m_entries.size();
+}
+
+QVariant WaylibOutputListModel::data(const QModelIndex &index, int role) const {
+    if (!index.isValid() || index.row() < 0 || index.row() >= m_entries.size()) {
+        return {};
+    }
+    const Entry &e = m_entries.at(index.row());
+    switch (role) {
+    case OutputRole:
+        return QVariant::fromValue(e.output.data());
+    case NameRole:
+        return e.name;
+    case WidthRole:
+        return e.width;
+    case HeightRole:
+        return e.height;
+    case ScaleRole:
+        return e.scale;
+    case XRole:
+        return e.x;
+    case YRole:
+        return e.y;
+    case IsPrimaryRole:
+        return e.isPrimary;
+    default:
+        return {};
+    }
+}
+
+QHash<int, QByteArray> WaylibOutputListModel::roleNames() const {
+    return {
+        {OutputRole, QByteArrayLiteral("output")},
+        {NameRole, QByteArrayLiteral("name")},
+        {WidthRole, QByteArrayLiteral("outputWidth")},
+        {HeightRole, QByteArrayLiteral("outputHeight")},
+        {ScaleRole, QByteArrayLiteral("outputScale")},
+        {XRole, QByteArrayLiteral("outputX")},
+        {YRole, QByteArrayLiteral("outputY")},
+        {IsPrimaryRole, QByteArrayLiteral("isPrimary")},
+    };
+}
+
+void WaylibOutputListModel::setEntries(const QList<Entry> &entries) {
+    beginResetModel();
+    m_entries = entries;
+    endResetModel();
+}
+
+void WaylibOutputListModel::clear() {
+    if (m_entries.isEmpty()) {
+        return;
+    }
+    beginResetModel();
+    m_entries.clear();
+    endResetModel();
+}
+
 WaylibOutputAdapter::WaylibOutputAdapter(WServer *server, QObject *parent)
     : QObject(parent),
       m_outputCreator(new WQmlCreator(this)),
-      m_outputLayout(new WQuickOutputLayout(server)) {}
+      m_outputLayout(new WQuickOutputLayout(server)),
+      m_outputModel(new WaylibOutputListModel(this)) {}
 
 WaylibOutputAdapter::~WaylibOutputAdapter() {
     reset();
@@ -77,9 +140,12 @@ void WaylibOutputAdapter::reset() {
     }
     if (!m_outputs.isEmpty()) {
         m_outputs.clear();
+        m_outputModel->clear();
         Q_EMIT primaryOutputChanged();
         Q_EMIT outputCountChanged();
         Q_EMIT outputsChanged();
+    } else {
+        m_outputModel->clear();
     }
     if (m_primaryOutputSize.isValid()) {
         m_primaryOutputSize = QSize();
@@ -298,7 +364,38 @@ void WaylibOutputAdapter::handleWlrRequestState(wl_listener *listener, void *dat
     wlr_output_state_finish(&newState);
 }
 
+void WaylibOutputAdapter::syncOutputLayoutAndModel() {
+    QList<WaylibOutputListModel::Entry> entries;
+    WOutput *primary = primaryOutput();
+    int nextX = 0;
+    for (const QPointer<WOutput> &out : std::as_const(m_outputs)) {
+        if (!out) {
+            continue;
+        }
+        const QSize sz = out->effectiveSize();
+        const qreal scale = outputScale(out.data());
+        const int logicalW = sz.width() > 0 ? sz.width() : 1280;
+        const int logicalH = sz.height() > 0 ? sz.height() : 760;
+        if (m_outputLayout && m_outputLayout->handle() && out->handle() && out->layout() == m_outputLayout) {
+            wlr_output_layout_add(m_outputLayout->handle(), out->handle(), nextX, 0);
+        }
+        WaylibOutputListModel::Entry entry;
+        entry.output = out;
+        entry.name = out->name();
+        entry.width = logicalW;
+        entry.height = logicalH;
+        entry.scale = scale;
+        entry.x = nextX;
+        entry.y = 0;
+        entry.isPrimary = (out.data() == primary);
+        entries.append(entry);
+        nextX += logicalW;
+    }
+    m_outputModel->setEntries(entries);
+}
+
 void WaylibOutputAdapter::syncPrimaryOutputSize() {
+    syncOutputLayoutAndModel();
     WOutput *primary = primaryOutput();
     if (!primary) {
         return;

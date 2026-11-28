@@ -170,34 +170,55 @@ void tst_WaylibCompositorUnit::internalWindowStateAndProcessLauncherBinding() {
 
 void tst_WaylibCompositorUnit::backendModeResolutionDrmGuardAndInputManager() {
     using BM = WaylibCompositorAdapter::BackendMode;
+    using EnvSnap = WaylibCompositorAdapter::EnvironmentSnapshot;
+    using DrmSnap = WaylibCompositorAdapter::DrmSessionSnapshot;
+
+    // 1. Funções puras de decisão de backend com EnvironmentSnapshot (zero qputenv)
     QCOMPARE(WaylibCompositorAdapter::resolveEffectiveBackendMode(
-                 BM::Auto, QByteArrayLiteral("wayland-0"), QByteArray()),
+                 BM::Auto, EnvSnap{true, false, QStringLiteral("wayland")}),
              BM::NestedWayland);
     QCOMPARE(WaylibCompositorAdapter::resolveEffectiveBackendMode(
-                 BM::Auto, QByteArray(), QByteArrayLiteral(":0")),
+                 BM::Auto, EnvSnap{false, true, QStringLiteral("x11")}),
              BM::NestedWayland);
     QCOMPARE(WaylibCompositorAdapter::resolveEffectiveBackendMode(
-                 BM::Auto, QByteArray(), QByteArray()),
+                 BM::Auto, EnvSnap{false, false, QStringLiteral("tty")}),
              BM::DrmKms);
     QCOMPARE(WaylibCompositorAdapter::resolveEffectiveBackendMode(
-                 BM::Headless, QByteArrayLiteral("wayland-0"), QByteArrayLiteral(":0")),
+                 BM::Headless, EnvSnap{true, true, QStringLiteral("wayland")}),
              BM::Headless);
 
-    // Trava de segurança DRM/KMS: rejeita sessão gráfica ativa e rejeita logind sem controle
-    const auto blockedGraphical = WaylibCompositorAdapter::evaluateDrmPreconditions(
-        QByteArrayLiteral("wayland-0"), QByteArray(), true, true, true);
-    QVERIFY(!blockedGraphical.allowed);
-    QVERIFY(!blockedGraphical.reason.isEmpty());
+    // 2. Trava pura de pré-condições DRM/KMS via DrmSessionSnapshot
+    QString reason;
+    DrmSnap graphicalSnap;
+    graphicalSnap.env = EnvSnap{true, false, QStringLiteral("wayland")};
+    graphicalSnap.logindAvailable = true;
+    graphicalSnap.logindSessionActive = true;
+    graphicalSnap.logindHasSessionControl = true;
+    graphicalSnap.virtualTerminal = 2;
+    graphicalSnap.hasDrmDevice = true;
+    QVERIFY(!WaylibCompositorAdapter::evaluateDrmPreconditions(graphicalSnap, &reason));
+    QVERIFY(!reason.isEmpty());
 
-    const auto blockedNoControl = WaylibCompositorAdapter::evaluateDrmPreconditions(
-        QByteArray(), QByteArray(), false, true, false);
-    QVERIFY(!blockedNoControl.allowed);
-    QVERIFY(!blockedNoControl.reason.isEmpty());
+    DrmSnap noControlSnap;
+    noControlSnap.env = EnvSnap{false, false, QStringLiteral("tty")};
+    noControlSnap.logindAvailable = true;
+    noControlSnap.logindSessionActive = true;
+    noControlSnap.logindHasSessionControl = false;
+    noControlSnap.virtualTerminal = 3;
+    noControlSnap.hasDrmDevice = true;
+    QVERIFY(!WaylibCompositorAdapter::evaluateDrmPreconditions(noControlSnap, &reason));
+    QVERIFY(!reason.isEmpty());
 
-    const auto allowedTty = WaylibCompositorAdapter::evaluateDrmPreconditions(
-        QByteArray(), QByteArray(), false, true, true);
-    QVERIFY(allowedTty.allowed);
-    QVERIFY(allowedTty.reason.isEmpty());
+    DrmSnap noDrmSnap = noControlSnap;
+    noDrmSnap.logindHasSessionControl = true;
+    noDrmSnap.hasDrmDevice = false;
+    QVERIFY(!WaylibCompositorAdapter::evaluateDrmPreconditions(noDrmSnap, &reason));
+    QVERIFY(!reason.isEmpty());
+
+    DrmSnap validTtySnap = noDrmSnap;
+    validTtySnap.hasDrmDevice = true;
+    QVERIFY(WaylibCompositorAdapter::evaluateDrmPreconditions(validTtySnap, &reason));
+    QVERIFY(reason.isEmpty());
 
     // Tentativa de initialize(..., DrmKms) em ambiente de teste sem controle DRM falha com segurança
     WaylibCompositorAdapter adapter;
@@ -209,9 +230,14 @@ void tst_WaylibCompositorUnit::backendModeResolutionDrmGuardAndInputManager() {
     QVERIFY(!adapter.lastError().isEmpty());
     QVERIFY(!adapter.isRunning());
 
-    // WaylibOutputAdapter inicial e vínculo limpo com InputDeviceManager
+    // WaylibOutputAdapter inicial (outputModel + outputsSnapshot) e vínculo com InputDeviceManager
     QCOMPARE(adapter.outputAdapter()->outputCount(), 0);
     QVERIFY(adapter.outputAdapter()->outputsSnapshot().isEmpty());
+    QVERIFY(adapter.outputAdapter()->outputModel() != nullptr);
+    QCOMPARE(adapter.outputAdapter()->outputModel()->rowCount(), 0);
+    const QHash<int, QByteArray> outRoles = adapter.outputAdapter()->outputModel()->roleNames();
+    QVERIFY(outRoles.values().contains(QByteArrayLiteral("output")));
+    QVERIFY(outRoles.values().contains(QByteArrayLiteral("isPrimary")));
 
     InputDeviceManager inputMgr;
     adapter.attachInputDeviceManager(&inputMgr);

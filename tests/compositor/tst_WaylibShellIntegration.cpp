@@ -393,14 +393,23 @@ void tst_WaylibShellIntegration::multiOutputHotplugAndPrimaryPromotion() {
 
     const QVariantList twoSnap = outputAdapter->outputsSnapshot();
     QCOMPARE(twoSnap.size(), 2);
+    QCOMPARE(outputAdapter->outputModel()->rowCount(), 2);
     QCOMPARE(twoSnap.at(0).toMap().value(QStringLiteral("primary")).toBool(), true);
     QCOMPARE(twoSnap.at(1).toMap().value(QStringLiteral("primary")).toBool(), false);
     QCOMPARE(twoSnap.at(1).toMap().value(QStringLiteral("width")).toInt(), 1024);
     QCOMPARE(twoSnap.at(1).toMap().value(QStringLiteral("height")).toInt(), 600);
+    QVERIFY(twoSnap.at(1).toMap().value(QStringLiteral("x")).toInt() > 0);
+    QTRY_VERIFY(countVisualChildrenByObjectName(
+                    m_session.renderWindow()->contentItem(),
+                    QStringLiteral("waylibSecondaryOutputSurface")) >= 2);
+    QTRY_VERIFY(countVisualChildrenByObjectName(
+                    m_session.renderWindow()->contentItem(),
+                    QStringLiteral("waylibOutputViewport")) >= 2);
 
     // Desconecta a saída primária atual -> promoção automática da segunda saída
     wlr_output_destroy(firstPrimary->handle());
     QTRY_COMPARE(outputAdapter->outputCount(), 1);
+    QCOMPARE(outputAdapter->outputModel()->rowCount(), 1);
     QVERIFY(primaryChangedSpy.count() >= 1);
     QVERIFY(outputAdapter->primaryOutput() != nullptr);
     QVERIFY(outputAdapter->primaryOutput() != firstPrimary);

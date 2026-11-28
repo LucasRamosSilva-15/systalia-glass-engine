@@ -145,7 +145,8 @@ int main(int argc, char *argv[]) {
 
     const BackendMode effectiveMode =
         Systalia::Compositor::WaylibBackend::WaylibCompositorAdapter::resolveEffectiveBackendMode(
-            mode, qgetenv("WAYLAND_DISPLAY"), qgetenv("DISPLAY"));
+            mode,
+            Systalia::Compositor::WaylibBackend::WaylibCompositorAdapter::captureCurrentEnvironmentSnapshot());
 
     if (effectiveMode == BackendMode::DrmKms) {
         auto *logind = LogindSessionService::instance();

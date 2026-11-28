@@ -5,6 +5,7 @@
 #include <wqmlcreator.h>
 #include <wquickoutputlayout.h>
 
+#include <QAbstractListModel>
 #include <QHash>
 #include <QObject>
 #include <QPointer>
@@ -27,10 +28,49 @@ class QQmlEngine;
 
 namespace Systalia::Compositor::WaylibBackend {
 
+class WaylibOutputListModel final : public QAbstractListModel {
+    Q_OBJECT
+public:
+    enum Roles {
+        OutputRole = Qt::UserRole + 1,
+        NameRole,
+        WidthRole,
+        HeightRole,
+        ScaleRole,
+        XRole,
+        YRole,
+        IsPrimaryRole
+    };
+
+    struct Entry {
+        QPointer<WAYLIB_SERVER_NAMESPACE::WOutput> output;
+        QString name;
+        int width = 0;
+        int height = 0;
+        qreal scale = 1.0;
+        int x = 0;
+        int y = 0;
+        bool isPrimary = false;
+    };
+
+    explicit WaylibOutputListModel(QObject *parent = nullptr);
+
+    int rowCount(const QModelIndex &parent = QModelIndex()) const override;
+    QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
+    QHash<int, QByteArray> roleNames() const override;
+
+    void setEntries(const QList<Entry> &entries);
+    void clear();
+
+private:
+    QList<Entry> m_entries;
+};
+
 class WaylibOutputAdapter final : public QObject {
     Q_OBJECT
     Q_PROPERTY(WAYLIB_SERVER_NAMESPACE::WQmlCreator *outputCreator READ outputCreator CONSTANT)
     Q_PROPERTY(WAYLIB_SERVER_NAMESPACE::WQuickOutputLayout *outputLayout READ outputLayout CONSTANT)
+    Q_PROPERTY(QAbstractItemModel *outputModel READ outputModel CONSTANT)
     Q_PROPERTY(int outputCount READ outputCount NOTIFY outputsChanged)
     Q_PROPERTY(QSize primaryOutputSize READ primaryOutputSize NOTIFY primaryOutputSizeChanged)
     Q_PROPERTY(qreal primaryOutputScale READ primaryOutputScale NOTIFY primaryOutputScaleChanged)
@@ -50,6 +90,9 @@ public:
     }
     [[nodiscard]] WAYLIB_SERVER_NAMESPACE::WQuickOutputLayout *outputLayout() const noexcept {
         return m_outputLayout;
+    }
+    [[nodiscard]] QAbstractItemModel *outputModel() const noexcept {
+        return m_outputModel;
     }
     [[nodiscard]] int outputCount() const noexcept { return m_outputs.size(); }
     [[nodiscard]] QSize primaryOutputSize() const noexcept { return m_primaryOutputSize; }
@@ -90,11 +133,13 @@ private:
     void installRequestStateListener(WAYLIB_SERVER_NAMESPACE::WOutput *output);
     void removeRequestStateListener(WAYLIB_SERVER_NAMESPACE::WOutput *output);
     void syncPrimaryOutputSize();
+    void syncOutputLayoutAndModel();
 
     static void handleWlrRequestState(wl_listener *listener, void *data);
 
     WAYLIB_SERVER_NAMESPACE::WQmlCreator *m_outputCreator = nullptr;
     WAYLIB_SERVER_NAMESPACE::WQuickOutputLayout *m_outputLayout = nullptr;
+    WaylibOutputListModel *m_outputModel = nullptr;
     QPointer<WAYLIB_SERVER_NAMESPACE::WOutputRenderWindow> m_window;
     QPointer<WAYLIB_SERVER_NAMESPACE::WBackend> m_backend;
     QList<QPointer<WAYLIB_SERVER_NAMESPACE::WOutput>> m_outputs;
